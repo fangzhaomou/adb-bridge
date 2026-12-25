@@ -1,0 +1,21 @@
+# Startup & Hot-Path ART Baseline Profile for AdbBridge
+Ldev/adbbridge/app/AdbBridgeApp;
+HSPLdev/adbbridge/app/AdbBridgeApp;->**(**)**
+Ldev/adbbridge/app/MainActivity;
+HSPLdev/adbbridge/app/MainActivity;->**(**)**
+Ldev/adbbridge/app/ui/BridgeViewModel;
+HSPLdev/adbbridge/app/ui/BridgeViewModel;->**(**)**
+Ldev/adbbridge/app/ui/BridgeRootScreenKt;
+HSPLdev/adbbridge/app/ui/BridgeRootScreenKt;->**(**)**
+Ldev/adbbridge/app/ui/screens/DevicesScreenKt;
+HSPLdev/adbbridge/app/ui/screens/DevicesScreenKt;->**(**)**
+Ldev/adbbridge/app/ui/components/NativeComponentsKt;
+HSPLdev/adbbridge/app/ui/components/NativeComponentsKt;->**(**)**
+Ldev/adbbridge/app/ui/theme/ThemeKt;
+HSPLdev/adbbridge/app/ui/theme/ThemeKt;->**(**)**
+Ldev/adbbridge/app/data/adb/AdbSocketClient;
+HSPLdev/adbbridge/app/data/adb/AdbSocketClient;->**(**)**
+Ldev/adbbridge/app/data/adb/AdbProtocolCodec;
+HSPLdev/adbbridge/app/data/adb/AdbProtocolCodec;->**(**)**
+Ldev/adbbridge/app/data/parser/AdbParsers;
+HSPLdev/adbbridge/app/data/parser/AdbParsers;->**(**)**

@@ -1,0 +1,336 @@
+package dev.adbbridge.app.data.prefs
+
+import android.content.Context
+import dev.adbbridge.app.data.model.GatewayConfig
+import dev.adbbridge.app.data.model.QuickShellCommand
+import dev.adbbridge.app.data.model.SavedWirelessDevice
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.security.MessageDigest
+import java.security.SecureRandom
+
+/**
+ * In-memory cached SharedPreferences store — eliminates repeated JSON deserialization on hot paths
+ * (device refreshes, gateway request guards, ViewModel updates) and avoids main-thread I/O bloat.
+ */
+class BridgeConfigStore(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val prefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences("adb_bridge_config", Context.MODE_PRIVATE)
+    }
+    private val random by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { SecureRandom() }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    @Volatile private var cachedConfig: GatewayConfig? = null
+    @Volatile private var cachedSavedDevices: List<SavedWirelessDevice>? = null
+    @Volatile private var cachedShellHistory: List<String>? = null
+    @Volatile private var cachedQuickCommands: List<QuickShellCommand>? = null
+    @Volatile private var cachedThemeName: String? = null
+
+    fun load(): GatewayConfig {
+        cachedConfig?.let { return it }
+        synchronized(this) {
+            cachedConfig?.let { return it }
+            var token = prefs.getString(KEY_TOKEN, null).orEmpty()
+            if (token.length < 32) {
+                token = generateTokenHex()
+                prefs.edit().putString(KEY_TOKEN, token).apply()
+            }
+            val cfg = GatewayConfig(
+                port = prefs.getInt(KEY_PORT, DEFAULT_PORT).coerceIn(1024, 65535),
+                token = token,
+                readOnly = prefs.getBoolean(KEY_READ_ONLY, false),
+                preferRootForAdb = prefs.getBoolean(KEY_PREFER_ROOT, true)
+            )
+            cachedConfig = cfg
+            return cfg
+        }
+    }
+
+    @Synchronized
+    fun updatePort(port: Int): GatewayConfig {
+        val safePort = port.coerceIn(1024, 65535)
+        prefs.edit().putInt(KEY_PORT, safePort).apply()
+        val next = load().copy(port = safePort)
+        cachedConfig = next
+        return next
+    }
+
+    @Synchronized
+    fun updateReadOnly(readOnly: Boolean): GatewayConfig {
+        prefs.edit().putBoolean(KEY_READ_ONLY, readOnly).apply()
+        val next = load().copy(readOnly = readOnly)
+        cachedConfig = next
+        return next
+    }
+
+    @Synchronized
+    fun updatePreferRoot(preferRoot: Boolean): GatewayConfig {
+        prefs.edit().putBoolean(KEY_PREFER_ROOT, preferRoot).apply()
+        val next = load().copy(preferRootForAdb = preferRoot)
+        cachedConfig = next
+        return next
+    }
+
+    @Synchronized
+    fun rotateToken(): GatewayConfig {
+        val nextToken = generateTokenHex()
+        prefs.edit().putString(KEY_TOKEN, nextToken).apply()
+        val next = load().copy(token = nextToken)
+        cachedConfig = next
+        return next
+    }
+
+    fun isReadOnly(): Boolean = load().readOnly
+
+    fun verifyToken(candidate: String?): Boolean {
+        if (candidate.isNullOrBlank()) return false
+        val expected = load().token
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            candidate.trim().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    // ---- Saved / Favorite Wireless Devices ----
+
+    fun loadSavedWirelessDevices(): List<SavedWirelessDevice> {
+        cachedSavedDevices?.let { return it }
+        synchronized(this) {
+            cachedSavedDevices?.let { return it }
+            val raw = prefs.getString(KEY_SAVED_WIRELESS, null).orEmpty()
+            val list = if (raw.isBlank()) {
+                emptyList()
+            } else {
+                runCatching { json.decodeFromString<List<SavedWirelessDevice>>(raw) }
+                    .getOrDefault(emptyList())
+                    .sortedWith(
+                        compareByDescending<SavedWirelessDevice> { it.pinned }
+                            .thenByDescending { it.lastConnectedAt }
+                    )
+            }
+            cachedSavedDevices = list
+            return list
+        }
+    }
+
+    @Synchronized
+    fun recordWirelessConnect(
+        address: String,
+        model: String = "",
+        androidVersion: String = ""
+    ): List<SavedWirelessDevice> {
+        val normalized = address.trim()
+        if (normalized.isEmpty()) return loadSavedWirelessDevices()
+        val now = System.currentTimeMillis()
+        val current = loadSavedWirelessDevices().toMutableList()
+        val idx = current.indexOfFirst { it.address.equals(normalized, ignoreCase = true) }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(
+                lastModel = model.ifBlank { prev.lastModel },
+                lastAndroidVersion = androidVersion.ifBlank { prev.lastAndroidVersion },
+                lastConnectedAt = now,
+                connectCount = prev.connectCount + 1
+            )
+        } else {
+            current.add(
+                SavedWirelessDevice(
+                    address = normalized,
+                    lastModel = model,
+                    lastAndroidVersion = androidVersion,
+                    pinned = false,
+                    lastConnectedAt = now,
+                    connectCount = 1
+                )
+            )
+        }
+        return saveWirelessList(current)
+    }
+
+    @Synchronized
+    fun upsertSavedWirelessDevice(
+        address: String,
+        alias: String = "",
+        pinned: Boolean? = null,
+        lastModel: String = "",
+        lastAndroidVersion: String = ""
+    ): List<SavedWirelessDevice> {
+        val normalized = address.trim()
+        if (normalized.isEmpty()) return loadSavedWirelessDevices()
+        val current = loadSavedWirelessDevices().toMutableList()
+        val idx = current.indexOfFirst { it.address.equals(normalized, ignoreCase = true) }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(
+                alias = alias.trim(),
+                pinned = pinned ?: prev.pinned,
+                lastModel = lastModel.ifBlank { prev.lastModel },
+                lastAndroidVersion = lastAndroidVersion.ifBlank { prev.lastAndroidVersion }
+            )
+        } else {
+            current.add(
+                SavedWirelessDevice(
+                    address = normalized,
+                    alias = alias.trim(),
+                    lastModel = lastModel,
+                    lastAndroidVersion = lastAndroidVersion,
+                    pinned = pinned ?: true,
+                    lastConnectedAt = System.currentTimeMillis(),
+                    connectCount = 0
+                )
+            )
+        }
+        return saveWirelessList(current)
+    }
+
+    @Synchronized
+    fun togglePinWirelessDevice(address: String): List<SavedWirelessDevice> {
+        val current = loadSavedWirelessDevices().toMutableList()
+        val idx = current.indexOfFirst { it.address.equals(address.trim(), ignoreCase = true) }
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = prev.copy(pinned = !prev.pinned)
+        } else {
+            current.add(
+                SavedWirelessDevice(
+                    address = address.trim(),
+                    pinned = true,
+                    lastConnectedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        return saveWirelessList(current)
+    }
+
+    @Synchronized
+    fun removeSavedWirelessDevice(address: String): List<SavedWirelessDevice> {
+        val next = loadSavedWirelessDevices().filterNot { it.address.equals(address.trim(), ignoreCase = true) }
+        return saveWirelessList(next)
+    }
+
+    private fun saveWirelessList(list: List<SavedWirelessDevice>): List<SavedWirelessDevice> {
+        val sorted = list.sortedWith(
+            compareByDescending<SavedWirelessDevice> { it.pinned }
+                .thenByDescending { it.lastConnectedAt }
+        ).take(MAX_SAVED_DEVICES)
+        cachedSavedDevices = sorted
+        prefs.edit().putString(KEY_SAVED_WIRELESS, json.encodeToString(sorted)).apply()
+        return sorted
+    }
+
+    // ---- Shell Command History ----
+
+    fun loadShellHistory(): List<String> {
+        cachedShellHistory?.let { return it }
+        synchronized(this) {
+            cachedShellHistory?.let { return it }
+            val raw = prefs.getString(KEY_SHELL_HISTORY, null).orEmpty()
+            val list = if (raw.isBlank()) emptyList()
+            else runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            cachedShellHistory = list
+            return list
+        }
+    }
+
+    @Synchronized
+    fun recordShellCommand(command: String): List<String> {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return loadShellHistory()
+        val next = (listOf(trimmed) + loadShellHistory().filterNot { it == trimmed }).take(12)
+        cachedShellHistory = next
+        prefs.edit().putString(KEY_SHELL_HISTORY, json.encodeToString(next)).apply()
+        return next
+    }
+
+    // ---- Custom Quick Shell Commands ----
+
+    fun loadCustomQuickCommands(): List<QuickShellCommand> {
+        cachedQuickCommands?.let { return it }
+        synchronized(this) {
+            cachedQuickCommands?.let { return it }
+            val raw = prefs.getString(KEY_CUSTOM_QUICK_CMDS, null).orEmpty()
+            val list = if (raw.isBlank()) emptyList()
+            else runCatching { json.decodeFromString<List<QuickShellCommand>>(raw) }.getOrDefault(emptyList())
+            cachedQuickCommands = list
+            return list
+        }
+    }
+
+    @Synchronized
+    fun addCustomQuickCommand(title: String, command: String, category: String = "自定义"): List<QuickShellCommand> {
+        val cleanTitle = title.trim().take(20)
+        val cleanCmd = command.trim()
+        if (cleanTitle.isEmpty() || cleanCmd.isEmpty()) return loadCustomQuickCommands()
+        val entry = QuickShellCommand(
+            id = "custom_${System.currentTimeMillis()}",
+            title = cleanTitle,
+            command = cleanCmd,
+            category = category.ifBlank { "自定义" },
+            isCustom = true
+        )
+        val next = (loadCustomQuickCommands() + entry).take(24)
+        cachedQuickCommands = next
+        prefs.edit().putString(KEY_CUSTOM_QUICK_CMDS, json.encodeToString(next)).apply()
+        return next
+    }
+
+    @Synchronized
+    fun removeCustomQuickCommand(id: String): List<QuickShellCommand> {
+        val next = loadCustomQuickCommands().filterNot { it.id == id }
+        cachedQuickCommands = next
+        prefs.edit().putString(KEY_CUSTOM_QUICK_CMDS, json.encodeToString(next)).apply()
+        return next
+    }
+
+    // ---- Theme & Cached ADB Version Persistence ----
+
+    fun loadThemeModeName(): String {
+        cachedThemeName?.let { return it }
+        val value = prefs.getString(KEY_THEME_MODE, "SYSTEM").orEmpty().ifBlank { "SYSTEM" }
+        cachedThemeName = value
+        return value
+    }
+
+    fun saveThemeModeName(name: String) {
+        cachedThemeName = name
+        prefs.edit().putString(KEY_THEME_MODE, name).apply()
+    }
+
+    fun loadCachedAdbVersion(): String = prefs.getString(KEY_ADB_VERSION, "").orEmpty()
+
+    fun saveCachedAdbVersion(version: String) {
+        if (version.isNotBlank()) prefs.edit().putString(KEY_ADB_VERSION, version).apply()
+    }
+
+    fun loadIgnoredUpdateVersionCode(): Int = prefs.getInt(KEY_IGNORED_UPDATE_CODE, 0)
+
+    fun saveIgnoredUpdateVersionCode(versionCode: Int) {
+        prefs.edit().putInt(KEY_IGNORED_UPDATE_CODE, versionCode).apply()
+    }
+
+    private fun generateTokenHex(): String {
+        val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val DEFAULT_PORT = 18686
+        private const val MAX_SAVED_DEVICES = 30
+        private const val KEY_TOKEN = "bearer_token"
+        private const val KEY_PORT = "gateway_port"
+        private const val KEY_READ_ONLY = "read_only_mode"
+        private const val KEY_PREFER_ROOT = "prefer_root_for_adb"
+        private const val KEY_SAVED_WIRELESS = "saved_wireless_devices_json"
+        private const val KEY_SHELL_HISTORY = "shell_history_json"
+        private const val KEY_CUSTOM_QUICK_CMDS = "custom_quick_shell_cmds_json"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ADB_VERSION = "cached_adb_version"
+        private const val KEY_IGNORED_UPDATE_CODE = "ignored_update_version_code"
+    }
+}
