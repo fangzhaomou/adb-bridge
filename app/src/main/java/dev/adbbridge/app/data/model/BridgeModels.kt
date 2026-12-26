@@ -117,6 +117,7 @@ data class BatchConnectSummary(
 data class LocalWirelessAdbStatus(
     val supported: Boolean = false,
     val enabled: Boolean = false,
+    val listening: Boolean = false,
     val port: Int = 5555,
     val address: String = ""
 )

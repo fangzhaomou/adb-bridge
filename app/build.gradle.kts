@@ -46,8 +46,8 @@ android {
         applicationId = "dev.adbbridge.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull() ?: 18
-        versionName = (project.findProperty("overrideVersionName") as String?) ?: "0.11.1"
+        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull() ?: 19
+        versionName = (project.findProperty("overrideVersionName") as String?) ?: "0.11.2"
 
         buildConfigField(
             "String",

@@ -75,6 +75,7 @@ data class HomeUiState(
     val isBatchConnecting: Boolean = false,
     val isPairing: Boolean = false,
     val isScanningMdns: Boolean = false,
+    val isTogglingLocalWireless: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val availableUpdateVersion: String = ""
 )
@@ -140,6 +141,7 @@ data class FilesUiState(
 /** Scoped Gateway (Local HTTP Gateway + qr-proxy Reverse Tunnel) state. */
 @Immutable
 data class GatewayUiState(
+    val initialTab: Int = 0,
     val config: GatewayConfig = GatewayConfig(),
     val status: GatewayRuntimeStatus = GatewayRuntimeStatus(),
     val lanIp: String = "",
@@ -148,6 +150,7 @@ data class GatewayUiState(
     val auditLogs: List<ApiAuditEntry> = emptyList(),
     val devices: List<AdbDeviceInfo> = emptyList(),
     val localWirelessAdb: LocalWirelessAdbStatus = LocalWirelessAdbStatus(),
+    val isTogglingLocalWireless: Boolean = false,
     val qrConfig: QrProxyConfig = QrProxyConfig(),
     val qrRuntime: QrProxyTunnelRuntime = QrProxyTunnelRuntime(),
     val qrServerStatus: QrProxyServerStatus? = null,

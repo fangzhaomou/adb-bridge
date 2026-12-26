@@ -160,7 +160,7 @@ fun GatewayScreen(
     val qrRuntime = state.qrRuntime
     val qrServer = state.qrServerStatus
 
-    var gatewayTab by rememberSaveable { mutableIntStateOf(0) } // 0 = HTTP 网关, 1 = 内网穿透
+    var gatewayTab by rememberSaveable(state.initialTab) { mutableIntStateOf(state.initialTab) } // 0 = HTTP 网关, 1 = 内网穿透
     var auditFilter by rememberSaveable { mutableIntStateOf(0) }
     var showTokenDialog by remember { mutableStateOf(false) }
     var revealToken by remember { mutableStateOf(false) }
@@ -510,6 +510,7 @@ fun GatewayScreen(
                 onToggleMappingEnabled = onToggleMappingEnabled,
                 onRequestDeleteMapping = { pendingDeleteMapping = it },
                 onShareMappingP2p = { onShareMappingP2p(it, false) },
+                onToggleLocalWireless = onToggleLocalWireless,
                 onCopy = onCopy,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
@@ -756,6 +757,7 @@ private fun QrProxyTunnelTabContent(
     onToggleMappingEnabled: (String, Boolean) -> Unit,
     onRequestDeleteMapping: (QrProxyMapping) -> Unit,
     onShareMappingP2p: (QrProxyMapping) -> Unit,
+    onToggleLocalWireless: (Boolean, Int) -> Unit,
     onCopy: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1016,28 +1018,61 @@ private fun QrProxyTunnelTabContent(
                 val totalQuickRows = 3 + onlineWirelessDevices.size
                 var rowIdx = 0
 
-                // 1. 本机 ADB 5555
+                // 1. 本机 ADB 5555（直接带 Root 一键启停开关 + 一键穿透）
+                val localAdb = state.localWirelessAdb
                 val local5555Sub = when {
-                    state.localWirelessAdb.enabled -> "127.0.0.1:${state.localWirelessAdb.port} · 本机无线 ADB 已开启"
-                    state.localWirelessAdb.supported -> "127.0.0.1:5555 · 未开启（弹窗内可一键开启）"
-                    else -> "127.0.0.1:5555 · 需先开启本机 5555 调试端口"
+                    state.isTogglingLocalWireless -> "127.0.0.1:5555 · 正在通过 Root 切换 adbd..."
+                    localAdb.listening -> "127.0.0.1:${localAdb.port} · 监听中 (${localAdb.address})"
+                    localAdb.enabled -> "127.0.0.1:${localAdb.port} · 本机无线 ADB 已开启"
+                    else -> "127.0.0.1:5555 · 未开启（可先点右侧 Root 一键开启）"
                 }
-                QuickTunnelTargetRow(
+                NativeListRow(
                     title = "本机 ADB",
                     subtitle = local5555Sub,
-                    icon = Icons.Outlined.PhoneAndroid,
-                    enabled = !state.isMutatingMapping,
+                    leadingIcon = Icons.Outlined.PhoneAndroid,
+                    isCurrent = localAdb.listening,
                     showDivider = rowIdx < totalQuickRows - 1,
-                    onClick = {
+                    onClick = if (!state.isMutatingMapping) ({
                         onOpenCreateDraft(
                             TunnelMappingDraft(
                                 title = "本机 ADB",
                                 clientHost = "127.0.0.1",
-                                clientPort = state.localWirelessAdb.port.takeIf { it > 0 }?.toString() ?: "5555",
+                                clientPort = localAdb.port.takeIf { it > 0 }?.toString() ?: "5555",
                                 isAdbTarget = true,
                                 isLocalSelf5555 = true
                             )
                         )
+                    }) else null,
+                    trailingContent = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            NativeRowActionPill(
+                                label = when {
+                                    state.isTogglingLocalWireless -> "切换中"
+                                    localAdb.enabled -> "关 5555"
+                                    else -> "开 5555"
+                                },
+                                primary = !localAdb.enabled,
+                                loading = state.isTogglingLocalWireless,
+                                enabled = !state.isTogglingLocalWireless,
+                                onClick = { onToggleLocalWireless(!localAdb.enabled, localAdb.port.takeIf { it > 0 } ?: 5555) }
+                            )
+                            NativeRowActionPill(
+                                label = "穿透",
+                                primary = localAdb.enabled,
+                                enabled = !state.isMutatingMapping,
+                                onClick = {
+                                    onOpenCreateDraft(
+                                        TunnelMappingDraft(
+                                            title = "本机 ADB",
+                                            clientHost = "127.0.0.1",
+                                            clientPort = localAdb.port.takeIf { it > 0 }?.toString() ?: "5555",
+                                            isAdbTarget = true,
+                                            isLocalSelf5555 = true
+                                        )
+                                    )
+                                }
+                            )
+                        }
                     }
                 )
                 rowIdx++
@@ -1618,15 +1653,13 @@ private fun CreateTunnelMappingDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (localWirelessAdb.supported) "本机 5555 尚未开启" else "需在开发者选项开启本机 5555",
+                                text = "本机 5555 ADB 尚未开启，建议先通过 Root 一键启动",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.ink,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (localWirelessAdb.supported) {
-                                TextButton(onClick = onEnableLocal5555) {
-                                    Text("立即开启", color = c.tint, fontWeight = FontWeight.SemiBold)
-                                }
+                            TextButton(onClick = onEnableLocal5555) {
+                                Text("Root 开启", color = c.tint, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

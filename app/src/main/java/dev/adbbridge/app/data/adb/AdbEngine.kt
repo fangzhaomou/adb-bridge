@@ -150,8 +150,11 @@ class AdbEngine(
         }
     }
 
-    suspend fun isRootAvailable(forceRefresh: Boolean = false): Boolean = withContext(Dispatchers.IO) {
-        if (!configStore.load().preferRootForAdb) return@withContext false
+    suspend fun isRootAvailable(
+        forceRefresh: Boolean = false,
+        ignorePreference: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!ignorePreference && !configStore.load().preferRootForAdb) return@withContext false
         val now = System.currentTimeMillis()
         val existing = cachedRootMode
         if (!forceRefresh && existing != null && now - cachedRootCheckedAt < ENV_CACHE_TTL_MS) {
@@ -685,35 +688,87 @@ class AdbEngine(
         )
     }
 
-    suspend fun getLocalWirelessAdbStatus(): LocalWirelessAdbStatus = withContext(Dispatchers.IO) {
-        val lanIp = getLocalLanIp()
-        if (!isRootAvailable()) {
-            return@withContext LocalWirelessAdbStatus(supported = false, enabled = false, port = 5555, address = "")
+    suspend fun getLocalWirelessAdbStatus(forceRefreshRoot: Boolean = false): LocalWirelessAdbStatus =
+        withContext(Dispatchers.IO) {
+            val lanIp = getLocalLanIp()
+            val hasRoot = isRootAvailable(forceRefresh = forceRefreshRoot, ignorePreference = true)
+            if (!hasRoot) {
+                val listening5555 = probeLocalTcpListening(5555)
+                return@withContext LocalWirelessAdbStatus(
+                    supported = false,
+                    enabled = listening5555,
+                    listening = listening5555,
+                    port = 5555,
+                    address = if (listening5555 && lanIp.isNotBlank()) "$lanIp:5555" else if (listening5555) "127.0.0.1:5555" else ""
+                )
+            }
+            val res = execRootShell("getprop service.adb.tcp.port", 5)
+            val propPort = AdbParsers.parseLocalAdbTcpPort(res.stdout)
+            val checkPort = propPort ?: 5555
+            val listening = probeLocalTcpListening(checkPort)
+            val effectiveEnabled = listening || propPort != null
+            val displayHost = lanIp.ifBlank { "127.0.0.1" }
+            LocalWirelessAdbStatus(
+                supported = true,
+                enabled = effectiveEnabled,
+                listening = listening,
+                port = checkPort,
+                address = if (effectiveEnabled) "$displayHost:$checkPort" else ""
+            )
         }
-        val res = execRootShell("getprop service.adb.tcp.port", 5)
-        val activePort = AdbParsers.parseLocalAdbTcpPort(res.stdout)
-        LocalWirelessAdbStatus(
-            supported = true,
-            enabled = activePort != null,
-            port = activePort ?: 5555,
-            address = if (activePort != null && lanIp.isNotBlank()) "$lanIp:$activePort" else ""
-        )
-    }
 
     suspend fun setLocalWirelessAdb(enable: Boolean, port: Int = 5555): Result<LocalWirelessAdbStatus> =
         withContext(Dispatchers.IO) {
-            if (!isRootAvailable(forceRefresh = true)) {
-                return@withContext Result.failure(IllegalStateException("需要 Root 权限才能切换本机无线 ADB 端口"))
+            if (!isRootAvailable(forceRefresh = true, ignorePreference = true)) {
+                return@withContext Result.failure(IllegalStateException("未获取 Root 权限，请在 Magisk / KernelSU 授权 AdbBridge 后重试"))
             }
             val safePort = port.coerceIn(1024, 65535)
-            val targetProp = if (enable) safePort.toString() else "-1"
-            val res = execRootShell("setprop service.adb.tcp.port $targetProp && stop adbd && start adbd", 8)
-            if (!res.isSuccess) {
-                return@withContext Result.failure(IllegalStateException(res.combined.ifBlank { "切换失败" }))
+            val cmd = if (enable) {
+                // Ensure global adb_enabled=1 so HyperOS / Android 14-16 init allows adbd TCP listener
+                "settings put global adb_enabled 1 2>/dev/null || true; " +
+                    "setprop service.adb.tcp.port $safePort && " +
+                    "stop adbd && sleep 0.2 && start adbd"
+            } else {
+                "setprop service.adb.tcp.port -1 && stop adbd && sleep 0.2 && start adbd"
             }
-            delay(400)
-            Result.success(getLocalWirelessAdbStatus())
+            val res = execRootShell(cmd, 10)
+            if (!res.isSuccess) {
+                return@withContext Result.failure(IllegalStateException(res.combined.ifBlank { "Root 执行切换 adbd 失败 (exit=${res.exitCode})" }))
+            }
+
+            if (enable) {
+                var listening = false
+                for (attempt in 0 until 8) {
+                    delay(250)
+                    if (probeLocalTcpListening(safePort)) {
+                        listening = true
+                        break
+                    }
+                    if (attempt == 3) {
+                        execRootShell("setprop service.adb.tcp.port $safePort; setprop ctl.restart adbd", 6)
+                    }
+                }
+                val finalStatus = getLocalWirelessAdbStatus(forceRefreshRoot = false)
+                if (!listening && !finalStatus.listening) {
+                    return@withContext Result.failure(
+                        IllegalStateException("已写入端口 $safePort，但本机 127.0.0.1:$safePort 暂未监听，请确认系统「开发者选项 → USB 调试」已开启")
+                    )
+                }
+                Result.success(finalStatus.copy(enabled = true, listening = true))
+            } else {
+                delay(450)
+                Result.success(getLocalWirelessAdbStatus(forceRefreshRoot = false))
+            }
         }
+
+    private fun probeLocalTcpListening(port: Int, timeoutMs: Int = 180): Boolean {
+        return runCatching {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
+    }
 
     suspend fun runShell(serial: String, command: String, timeoutSec: Int = 15): ShellExecResult =
         withContext(Dispatchers.IO) {
@@ -970,11 +1025,17 @@ class AdbEngine(
     private fun execRootShell(command: String, timeoutSec: Int): ShellExecResult {
         return runCatching {
             ensureLibsuConfigured()
-            val shell = Shell.getShell()
+            var shell = Shell.getShell()
+            if (!shell.isRoot) {
+                runCatching { shell.close() }
+                shell = Shell.getShell()
+            }
             if (!shell.isRoot) return ShellExecResult(126, "", "Root 权限未就绪")
             val stdout = ArrayList<String>()
             val stderr = ArrayList<String>()
-            val res = Shell.cmd("timeout $timeoutSec sh -c ${AdbParsers.shellQuote(command)}")
+            val quoted = AdbParsers.shellQuote(command)
+            val wrapped = "if command -v timeout >/dev/null 2>&1; then timeout $timeoutSec sh -c $quoted; else sh -c $quoted; fi"
+            val res = Shell.cmd(wrapped)
                 .to(stdout, stderr)
                 .exec()
             ShellExecResult(res.code, stdout.joinToString("\n"), stderr.joinToString("\n"))

@@ -119,6 +119,7 @@ fun DevicesScreen(
     state: HomeUiState,
     onCycleTheme: () -> Unit,
     onOpenGateway: () -> Unit,
+    onOpenGatewayTunnel: () -> Unit = onOpenGateway,
     onRefresh: () -> Unit,
     onRestartServer: () -> Unit,
     onScanMdns: () -> Unit,
@@ -165,6 +166,7 @@ fun DevicesScreen(
     var editingAliasPinned by remember { mutableStateOf(false) }
     var tcpipTargetSerial by remember { mutableStateOf<String?>(null) }
     var tcpipPortInput by remember { mutableStateOf("5555") }
+    var showLocalAdbDialog by remember { mutableStateOf(false) }
 
     val detectedPrefix = remember(state.lanIp) { AdbParsers.extractSubnetPrefix(state.lanIp) }
     LaunchedEffect(detectedPrefix) {
@@ -298,6 +300,93 @@ fun DevicesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { tcpipTargetSerial = null }) { Text("取消", color = c.ink2) }
+            }
+        )
+    }
+
+    if (showLocalAdbDialog) {
+        val local = state.localWirelessAdb
+        val connectAddr = local.address.ifBlank {
+            val host = state.lanIp.ifBlank { "127.0.0.1" }
+            "$host:${local.port}"
+        }
+        AlertDialog(
+            onDismissRequest = { showLocalAdbDialog = false },
+            containerColor = c.surface,
+            title = { Text("本机 ${local.port} ADB 服务", color = c.ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        NativeLiveDot(
+                            color = if (local.listening) c.success else if (local.enabled) c.tint else c.ink3,
+                            pulsing = local.listening,
+                            size = 7.dp
+                        )
+                        Text(
+                            text = when {
+                                local.listening -> "监听中 · 局域网与内网穿透可直接连接"
+                                local.enabled -> "已开启端口 ${local.port}"
+                                else -> "未开启（点击下方一键通过 Root 启动本机 adbd 5555）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.ink2
+                        )
+                    }
+                    if (local.enabled) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = c.well,
+                            border = BorderStroke(0.5.dp, c.hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "adb connect $connectAddr",
+                                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp),
+                                color = c.ink,
+                                modifier = Modifier.padding(11.dp)
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { onCopy("本机 ADB 命令", "adb connect $connectAddr") }) {
+                                Text("复制命令", color = c.tint, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = {
+                                    showLocalAdbDialog = false
+                                    onConnect("127.0.0.1:${local.port}")
+                                }
+                            ) { Text("连入设备列表", color = c.ink) }
+                            TextButton(
+                                onClick = {
+                                    showLocalAdbDialog = false
+                                    onOpenGatewayTunnel()
+                                }
+                            ) { Text("内网穿透", color = c.ink) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (local.enabled) {
+                    TextButton(
+                        enabled = !state.isTogglingLocalWireless,
+                        onClick = {
+                            showLocalAdbDialog = false
+                            onToggleLocalWireless(false, local.port)
+                        }
+                    ) { Text("关闭 5555", color = c.error, fontWeight = FontWeight.SemiBold) }
+                } else {
+                    TextButton(
+                        enabled = !state.isTogglingLocalWireless,
+                        onClick = {
+                            showLocalAdbDialog = false
+                            onToggleLocalWireless(true, 5555)
+                        }
+                    ) { Text("Root 开启 5555", color = c.tint, fontWeight = FontWeight.SemiBold) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLocalAdbDialog = false }) { Text("关闭", color = c.ink2) }
             }
         )
     }
@@ -443,6 +532,25 @@ fun DevicesScreen(
                     }
                     NativeToolbarCircle(icon = themeIcon, contentDescription = "外观", onClick = onCycleTheme)
                     NativeToolbarCircle(icon = Icons.Outlined.Refresh, contentDescription = "刷新", onClick = onRefresh, enabled = !state.isBusy)
+                    val localOn = state.localWirelessAdb.enabled
+                    NativeToolbarCapsule(
+                        label = when {
+                            state.isTogglingLocalWireless -> "5555..."
+                            layout.twoColumnHome && localOn -> "本机 5555 已开"
+                            layout.twoColumnHome -> "本机 5555"
+                            localOn -> "5555 已开"
+                            else -> "5555"
+                        },
+                        leadingIcon = if (localOn) null else Icons.Outlined.SettingsEthernet,
+                        leadingAmberDot = localOn,
+                        pulsingDot = state.localWirelessAdb.listening,
+                        iconTint = if (localOn) c.success else c.ink2,
+                        highlighted = false,
+                        onClick = {
+                            if (state.isTogglingLocalWireless) return@NativeToolbarCapsule
+                            if (localOn) showLocalAdbDialog = true else onToggleLocalWireless(true, 5555)
+                        }
+                    )
                     val anyGatewayActive = state.gatewayRunning || state.tunnelRunning
                     val gatewayLabel = when {
                         state.gatewayRunning && state.tunnelRunning -> "网关+穿透"
@@ -1271,23 +1379,39 @@ private fun HostDiagnosticsPanel(
             radius = NativeRadius.panel,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)
         ) {
+            val localAdb = state.localWirelessAdb
             NativeListRow(
-                title = "本机 5555",
-                subtitle = if (state.localWirelessAdb.enabled) state.localWirelessAdb.address else null,
+                title = "本机 5555 ADB",
+                subtitle = when {
+                    state.isTogglingLocalWireless -> "正在通过 Root 切换 adbd..."
+                    localAdb.listening && localAdb.address.isNotBlank() -> "监听中 · ${localAdb.address}（点按复制）"
+                    localAdb.enabled && localAdb.address.isNotBlank() -> "已开启 · ${localAdb.address}"
+                    localAdb.supported -> "已关闭 · 点击开关一键启动"
+                    else -> "点击授权 Root 并开启本机 5555"
+                },
                 leadingIcon = Icons.Outlined.SettingsEthernet,
-                onClick = if (state.localWirelessAdb.enabled && state.localWirelessAdb.address.isNotBlank()) ({
-                    onCopy("本机 ADB", "adb connect ${state.localWirelessAdb.address}")
+                isCurrent = localAdb.listening,
+                onClick = if (localAdb.enabled && localAdb.address.isNotBlank()) ({
+                    onCopy("本机 ADB", "adb connect ${localAdb.address}")
+                }) else if (!localAdb.supported && !state.isTogglingLocalWireless) ({
+                    onToggleLocalWireless(true, 5555)
                 }) else null,
                 trailingContent = {
-                    if (state.localWirelessAdb.supported) {
+                    if (localAdb.supported) {
                         Switch(
-                            checked = state.localWirelessAdb.enabled,
-                            onCheckedChange = { onToggleLocalWireless(it, state.localWirelessAdb.port) },
-                            enabled = !state.isBusy,
+                            checked = localAdb.enabled,
+                            onCheckedChange = { onToggleLocalWireless(it, localAdb.port) },
+                            enabled = !state.isTogglingLocalWireless,
                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
                         )
                     } else {
-                        Text("需 Root", style = MaterialTheme.typography.labelMedium, color = c.ink3)
+                        NativeRowActionPill(
+                            label = if (state.isTogglingLocalWireless) "开启中" else "Root 开启",
+                            primary = true,
+                            loading = state.isTogglingLocalWireless,
+                            enabled = !state.isTogglingLocalWireless,
+                            onClick = { onToggleLocalWireless(true, 5555) }
+                        )
                     }
                 }
             )

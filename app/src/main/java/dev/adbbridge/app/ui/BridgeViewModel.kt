@@ -166,11 +166,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val lan = lanDeferred.await()
                 val ver = verDeferred.await()
                 val root = rootDeferred.await()
-                val localAdb = if (root) engine.getLocalWirelessAdbStatus()
-                else LocalWirelessAdbStatus(supported = false)
+                val localAdb = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
 
                 _homeState.update {
-                    it.copy(adbVersion = ver, rootMode = root, lanIp = lan, localWirelessAdb = localAdb)
+                    it.copy(adbVersion = ver, rootMode = root || localAdb.supported, lanIp = lan, localWirelessAdb = localAdb)
                 }
                 _gatewayState.update { it.copy(adbVersion = ver, lanIp = lan, localWirelessAdb = localAdb) }
             }
@@ -403,8 +402,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         _rootState.update { it.copy(route = BridgeRoute.DEVICE_SHELL) }
     }
 
-    fun openGateway() {
+    fun openGateway(initialTab: Int = 0) {
         stopScrcpyIfInitialized()
+        _gatewayState.update { it.copy(initialTab = initialTab) }
         _rootState.update { it.copy(route = BridgeRoute.GATEWAY) }
         val gw = _gatewayState.value
         if (gw.qrConfig.isConfigured && gw.qrServerStatus == null && !gw.isRefreshingTunnel) {
@@ -516,12 +516,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val root = engine.isRootAvailable(forceRefresh = force)
             val ip = engine.getLocalLanIp(forceRefresh = force)
             val list = engine.listDevices(enrichDetails = true, forceRefreshMeta = force)
-            val localStatus = if (root) engine.getLocalWirelessAdbStatus() else LocalWirelessAdbStatus(supported = false)
+            val localStatus = engine.getLocalWirelessAdbStatus(forceRefreshRoot = force)
             val saved = configStore.loadSavedWirelessDevices()
             _homeState.update {
                 it.copy(
                     adbVersion = ver,
-                    rootMode = root,
+                    rootMode = root || localStatus.supported,
                     lanIp = ip,
                     localWirelessAdb = localStatus,
                     savedDevices = saved
@@ -542,8 +542,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             emitToast(if (res.isSuccess) "5038 引擎已重启" else "重启失败：${res.combined}")
             val list = engine.listDevices(enrichDetails = true, forceRefreshMeta = true)
             val root = engine.isRootAvailable(forceRefresh = true)
-            val localStatus = if (root) engine.getLocalWirelessAdbStatus() else LocalWirelessAdbStatus(supported = false)
-            _homeState.update { it.copy(rootMode = root, localWirelessAdb = localStatus) }
+            val localStatus = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
+            _homeState.update { it.copy(rootMode = root || localStatus.supported, localWirelessAdb = localStatus) }
             _gatewayState.update { it.copy(localWirelessAdb = localStatus) }
             applyDeviceList(list)
         }
@@ -830,13 +830,27 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleLocalWirelessAdb(enable: Boolean, port: Int = 5555) {
-        runTask {
-            engine.setLocalWirelessAdb(enable, port).onSuccess { st ->
-                _homeState.update { it.copy(localWirelessAdb = st) }
-                _gatewayState.update { it.copy(localWirelessAdb = st) }
-                emitToast(if (st.enabled) "本机 5555 已开启" else "本机 5555 已关闭")
-            }.onFailure { ex ->
-                emitToast(ex.message ?: "切换失败")
+        if (_homeState.value.isTogglingLocalWireless) return
+        viewModelScope.launch {
+            _homeState.update { it.copy(isTogglingLocalWireless = true) }
+            _gatewayState.update { it.copy(isTogglingLocalWireless = true) }
+            setGlobalBusy(true)
+            try {
+                engine.setLocalWirelessAdb(enable, port).onSuccess { st ->
+                    _homeState.update { it.copy(rootMode = it.rootMode || st.supported, localWirelessAdb = st) }
+                    _gatewayState.update { it.copy(localWirelessAdb = st) }
+                    val detail = st.address.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    emitToast(if (st.enabled) "本机 ${st.port} ADB 服务已开启$detail" else "本机 ${st.port} ADB 服务已关闭")
+                }.onFailure { ex ->
+                    val latest = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
+                    _homeState.update { it.copy(rootMode = it.rootMode || latest.supported, localWirelessAdb = latest) }
+                    _gatewayState.update { it.copy(localWirelessAdb = latest) }
+                    emitToast(ex.message ?: "切换本机 5555 失败")
+                }
+            } finally {
+                _homeState.update { it.copy(isTogglingLocalWireless = false) }
+                _gatewayState.update { it.copy(isTogglingLocalWireless = false) }
+                setGlobalBusy(false)
             }
         }
     }

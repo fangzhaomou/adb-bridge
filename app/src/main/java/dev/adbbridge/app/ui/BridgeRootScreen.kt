@@ -108,7 +108,8 @@ fun AdbBridgeRoot(
                                         DevicesScreen(
                                             state = home,
                                             onCycleTheme = viewModel::cycleTheme,
-                                            onOpenGateway = viewModel::openGateway,
+                                            onOpenGateway = { viewModel.openGateway(0) },
+                                            onOpenGatewayTunnel = { viewModel.openGateway(1) },
                                             onRefresh = { viewModel.refreshDevices() },
                                             onRestartServer = viewModel::restartAdbServer,
                                             onScanMdns = viewModel::scanMdns,
