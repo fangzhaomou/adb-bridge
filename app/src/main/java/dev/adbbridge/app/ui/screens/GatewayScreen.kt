@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.adbbridge.app.BuildConfig
 import dev.adbbridge.app.data.model.QrProxyConfig
 import dev.adbbridge.app.data.model.QrProxyMapping
 import dev.adbbridge.app.data.tunnel.QrProxyCrypto
@@ -1541,7 +1542,24 @@ private fun QrProxyConfigDialog(
                 }
             ) { Text("保存并校验", color = c.tint, fontWeight = FontWeight.SemiBold) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = c.ink2) } }
+        dismissButton = {
+            Row {
+                if (BuildConfig.DEFAULT_QR_PROXY_LICENSE_KEY.isNotBlank() && BuildConfig.DEFAULT_QR_PROXY_LICENSE_SECRET.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            apiBaseUrl = BuildConfig.DEFAULT_QR_PROXY_API_URL.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL }
+                            licenseKey = BuildConfig.DEFAULT_QR_PROXY_LICENSE_KEY
+                            licenseSecret = BuildConfig.DEFAULT_QR_PROXY_LICENSE_SECRET
+                            transportIdx = 0
+                            tunnelServerAddr = ""
+                            wsUrl = ""
+                            certFingerprint = ""
+                        }
+                    ) { Text("恢复默认", color = c.ink2) }
+                }
+                TextButton(onClick = onDismiss) { Text("取消", color = c.ink2) }
+            }
+        }
     )
 }
 

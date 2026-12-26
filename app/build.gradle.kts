@@ -18,6 +18,16 @@ val localProps = Properties().apply {
 fun resolveSecret(key: String): String =
     (localProps.getProperty(key) ?: System.getenv(key) ?: "").trim()
 
+fun escapeBuildConfigString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
+
+val excludeLocalQrDefaults =
+    (project.findProperty("excludeLocalQrProxyDefaults") as String?)?.equals("true", ignoreCase = true) == true
+val defaultQrProxyApiUrl = if (excludeLocalQrDefaults) "" else resolveSecret("QR_PROXY_DEFAULT_API_URL")
+val defaultQrProxyLicenseKey = if (excludeLocalQrDefaults) "" else resolveSecret("QR_PROXY_DEFAULT_LICENSE_KEY")
+val defaultQrProxyLicenseSecret = if (excludeLocalQrDefaults) "" else resolveSecret("QR_PROXY_DEFAULT_LICENSE_SECRET")
+val defaultQrProxyClientId = if (excludeLocalQrDefaults) "" else resolveSecret("QR_PROXY_DEFAULT_CLIENT_ID")
+
 val releaseStoreFilePath = resolveSecret("RELEASE_STORE_FILE")
 val releaseStorePassword = resolveSecret("RELEASE_STORE_PASSWORD")
 val releaseKeyAlias = resolveSecret("RELEASE_KEY_ALIAS")
@@ -36,14 +46,18 @@ android {
         applicationId = "dev.adbbridge.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull() ?: 17
-        versionName = (project.findProperty("overrideVersionName") as String?) ?: "0.11.0"
+        versionCode = (project.findProperty("overrideVersionCode") as String?)?.toIntOrNull() ?: 18
+        versionName = (project.findProperty("overrideVersionName") as String?) ?: "0.11.1"
 
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
             "\"https://adbbridge.update.573105.xyz/adb-bridge/latest.json\""
         )
+        buildConfigField("String", "DEFAULT_QR_PROXY_API_URL", "\"${escapeBuildConfigString(defaultQrProxyApiUrl)}\"")
+        buildConfigField("String", "DEFAULT_QR_PROXY_LICENSE_KEY", "\"${escapeBuildConfigString(defaultQrProxyLicenseKey)}\"")
+        buildConfigField("String", "DEFAULT_QR_PROXY_LICENSE_SECRET", "\"${escapeBuildConfigString(defaultQrProxyLicenseSecret)}\"")
+        buildConfigField("String", "DEFAULT_QR_PROXY_CLIENT_ID", "\"${escapeBuildConfigString(defaultQrProxyClientId)}\"")
 
         ndk {
             abiFilters += "arm64-v8a"

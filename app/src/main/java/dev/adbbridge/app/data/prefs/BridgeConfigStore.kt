@@ -1,6 +1,7 @@
 package dev.adbbridge.app.data.prefs
 
 import android.content.Context
+import dev.adbbridge.app.BuildConfig
 import dev.adbbridge.app.data.model.GatewayConfig
 import dev.adbbridge.app.data.model.QrProxyConfig
 import dev.adbbridge.app.data.model.QuickShellCommand
@@ -328,15 +329,41 @@ class BridgeConfigStore(context: Context) {
                 runCatching { json.decodeFromString<QrProxyConfig>(raw) }
                     .getOrDefault(QrProxyConfig())
             }
-            val ensured = if (decoded.clientId.isBlank()) {
-                val generated = decoded.copy(
-                    apiBaseUrl = decoded.apiBaseUrl.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL },
-                    clientId = "adb-bridge-${generateShortHex(4)}"
+            val builtInApi = BuildConfig.DEFAULT_QR_PROXY_API_URL.trim().trimEnd('/')
+            val builtInKey = BuildConfig.DEFAULT_QR_PROXY_LICENSE_KEY.trim()
+            val builtInSecret = BuildConfig.DEFAULT_QR_PROXY_LICENSE_SECRET.trim()
+            val builtInClientId = BuildConfig.DEFAULT_QR_PROXY_CLIENT_ID.trim()
+
+            val needsBuiltInSeed = decoded.licenseKey.isBlank() &&
+                decoded.licenseSecret.isBlank() &&
+                builtInKey.isNotEmpty() &&
+                builtInSecret.isNotEmpty()
+
+            val seeded = if (needsBuiltInSeed) {
+                decoded.copy(
+                    apiBaseUrl = builtInApi.ifBlank { decoded.apiBaseUrl.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL } },
+                    licenseKey = builtInKey,
+                    licenseSecret = builtInSecret,
+                    clientId = builtInClientId.ifBlank { decoded.clientId }
                 )
-                prefs.edit().putString(KEY_QR_PROXY_CONFIG, json.encodeToString(generated)).apply()
-                generated
             } else {
-                decoded.copy(apiBaseUrl = decoded.apiBaseUrl.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL })
+                decoded.copy(
+                    apiBaseUrl = decoded.apiBaseUrl.ifBlank {
+                        builtInApi.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL }
+                    }
+                )
+            }
+
+            val ensured = if (seeded.clientId.isBlank()) {
+                seeded.copy(
+                    clientId = builtInClientId.ifBlank { "adb-bridge-${generateShortHex(4)}" }
+                )
+            } else {
+                seeded
+            }
+
+            if (needsBuiltInSeed || ensured.clientId != decoded.clientId) {
+                prefs.edit().putString(KEY_QR_PROXY_CONFIG, json.encodeToString(ensured)).apply()
             }
             cachedQrProxyConfig = ensured
             return ensured
