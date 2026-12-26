@@ -6,11 +6,14 @@ import dev.adbbridge.app.data.adb.AdbEngine
 import dev.adbbridge.app.data.model.ApiAuditEntry
 import dev.adbbridge.app.data.model.GatewayRuntimeStatus
 import dev.adbbridge.app.data.model.KeepAliveStatus
+import dev.adbbridge.app.data.model.LocalWirelessAdbStatus
 import dev.adbbridge.app.data.model.QrProxyTunnelRuntime
 import dev.adbbridge.app.data.prefs.BridgeConfigStore
 import dev.adbbridge.app.data.tunnel.QrProxyApiClient
 import dev.adbbridge.app.data.tunnel.QrProxyTunnelManager
+import dev.adbbridge.app.gateway.BridgeGatewayService
 import dev.adbbridge.app.gateway.BridgeHttpServer
+import dev.adbbridge.app.gateway.FloatingStatusOverlay
 import dev.adbbridge.app.gateway.KeepAliveManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,15 +59,42 @@ class AdbBridgeApp : Application() {
     val qrProxyRuntime: StateFlow<QrProxyTunnelRuntime>
         get() = qrProxyTunnel.runtime
 
+    @Volatile private var floatingOverlayInitialized = false
+
     val keepAliveManager: KeepAliveManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        KeepAliveManager(this, configStore)
+        KeepAliveManager(this, configStore).also { mgr ->
+            mgr.bindFloatingVisibleProvider {
+                floatingOverlayInitialized && floatingOverlay.isVisible
+            }
+        }
     }
 
     val keepAliveStatus: StateFlow<KeepAliveStatus>
         get() = keepAliveManager.status
 
+    val floatingOverlay: FloatingStatusOverlay by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        floatingOverlayInitialized = true
+        FloatingStatusOverlay(
+            context = this,
+            configStore = configStore,
+            onStopAllServices = { BridgeGatewayService.stopAll(this) },
+            onHideOverlay = {
+                val cur = configStore.loadKeepAliveConfig()
+                configStore.saveKeepAliveConfig(cur.copy(floatingWindowEnabled = false))
+                syncFloatingOverlay()
+                keepAliveManager.refreshStatus()
+            },
+            onVisibilityChanged = {
+                keepAliveManager.refreshStatus()
+            }
+        )
+    }
+
     private val _gatewayStatus = MutableStateFlow(GatewayRuntimeStatus())
     val gatewayStatus: StateFlow<GatewayRuntimeStatus> = _gatewayStatus.asStateFlow()
+
+    private val _localWirelessStatus = MutableStateFlow(LocalWirelessAdbStatus())
+    val localWirelessStatus: StateFlow<LocalWirelessAdbStatus> = _localWirelessStatus.asStateFlow()
 
     private val _auditLogs = MutableStateFlow<List<ApiAuditEntry>>(emptyList())
     val auditLogs: StateFlow<List<ApiAuditEntry>> = _auditLogs.asStateFlow()
@@ -87,6 +117,23 @@ class AdbBridgeApp : Application() {
 
     fun updateGatewayStatus(status: GatewayRuntimeStatus) {
         _gatewayStatus.value = status
+        syncFloatingOverlay()
+    }
+
+    fun updateLocalWirelessStatus(status: LocalWirelessAdbStatus) {
+        _localWirelessStatus.value = status
+        syncFloatingOverlay()
+    }
+
+    fun syncFloatingOverlay() {
+        val cfg = configStore.loadKeepAliveConfig()
+        if (!floatingOverlayInitialized && !cfg.floatingWindowEnabled) return
+        floatingOverlay.sync(
+            config = cfg,
+            httpStatus = _gatewayStatus.value,
+            tunnelRuntime = qrProxyTunnel.runtime.value,
+            localAdb = _localWirelessStatus.value
+        )
     }
 
     fun clearAuditLogs() {

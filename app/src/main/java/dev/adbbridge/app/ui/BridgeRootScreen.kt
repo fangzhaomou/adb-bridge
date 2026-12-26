@@ -243,6 +243,8 @@ fun AdbBridgeRoot(
                                             onToggleKeepAliveAutoRecover = viewModel::toggleKeepAliveAutoRecover,
                                             onToggleKeepAliveAutoBoot = viewModel::toggleKeepAliveAutoBoot,
                                             onToggleKeepAliveBoot5555 = viewModel::toggleKeepAliveBoot5555,
+                                            onToggleFloatingWindow = viewModel::toggleFloatingWindow,
+                                            onToggleFloatingOnlyWhenActive = viewModel::toggleFloatingOnlyWhenActive,
                                             onRequestBatteryOpt = viewModel::requestBatteryOptimizationExemption,
                                             onOpenAutoStartSettings = viewModel::openOemAutoStartSettings,
                                             onApplyRootKeepAlive = viewModel::applyRootKeepAliveExemption

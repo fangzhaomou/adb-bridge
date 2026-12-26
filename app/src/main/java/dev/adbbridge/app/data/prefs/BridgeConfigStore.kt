@@ -440,6 +440,17 @@ class BridgeConfigStore(context: Context) {
         prefs.edit().putBoolean(KEY_ROOT_KEEP_ALIVE_APPLIED, applied).apply()
     }
 
+    fun loadFloatingDockRight(): Boolean = prefs.getBoolean(KEY_FLOATING_DOCK_RIGHT, true)
+
+    fun loadFloatingYRatio(): Float = prefs.getFloat(KEY_FLOATING_Y_RATIO, 0.24f).coerceIn(0.06f, 0.86f)
+
+    fun saveFloatingPosition(dockRight: Boolean, yRatio: Float) {
+        prefs.edit()
+            .putBoolean(KEY_FLOATING_DOCK_RIGHT, dockRight)
+            .putFloat(KEY_FLOATING_Y_RATIO, yRatio.coerceIn(0.06f, 0.86f))
+            .apply()
+    }
+
     private fun generateTokenHex(): String {
         val bytes = ByteArray(32)
         random.nextBytes(bytes)
@@ -470,5 +481,7 @@ class BridgeConfigStore(context: Context) {
         private const val KEY_DESIRED_HTTP_RUNNING = "desired_http_gateway_running"
         private const val KEY_DESIRED_TUNNEL_RUNNING = "desired_tunnel_running"
         private const val KEY_ROOT_KEEP_ALIVE_APPLIED = "root_keep_alive_applied"
+        private const val KEY_FLOATING_DOCK_RIGHT = "floating_dock_right"
+        private const val KEY_FLOATING_Y_RATIO = "floating_y_ratio"
     }
 }

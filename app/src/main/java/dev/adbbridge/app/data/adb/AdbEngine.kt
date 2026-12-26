@@ -794,6 +794,19 @@ class AdbEngine(
         Result.success("已通过 Root 写入 Doze 白名单、后台常驻权限与活跃待机分组")
     }
 
+    suspend fun grantOverlayPermissionWithRoot(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isRootAvailable(forceRefresh = false, ignorePreference = true)) {
+            return@withContext Result.failure(IllegalStateException("Root 不可用"))
+        }
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || !pkg.all { it.isLetterOrDigit() || it == '.' || it == '_' }) {
+            return@withContext Result.failure(IllegalArgumentException("无效包名"))
+        }
+        val res = execRootShell("cmd appops set $pkg SYSTEM_ALERT_WINDOW allow", 6)
+        if (res.isSuccess) Result.success(Unit)
+        else Result.failure(IllegalStateException(res.combined.ifBlank { "Root 授予悬浮窗权限失败" }))
+    }
+
     internal fun buildRootKeepAliveShellCommand(pkg: String): String =
         listOf(
             "dumpsys deviceidle whitelist +$pkg",
@@ -801,6 +814,7 @@ class AdbEngine(
             "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true",
             "cmd appops set $pkg WAKE_LOCK allow 2>/dev/null || true",
             "cmd appops set $pkg AUTO_START allow 2>/dev/null || true",
+            "cmd appops set $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true",
             "am set-standby-bucket $pkg active 2>/dev/null || true"
         ).joinToString("; ")
 

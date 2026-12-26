@@ -539,12 +539,16 @@ data class KeepAliveConfig(
     val holdWakeAndWifiLock: Boolean = true,
     val autoRecoverOnKill: Boolean = true,
     val autoStartOnBoot: Boolean = false,
-    val autoEnableLocal5555OnBoot: Boolean = false
+    val autoEnableLocal5555OnBoot: Boolean = false,
+    val floatingWindowEnabled: Boolean = false,
+    val floatingOnlyWhenActive: Boolean = true
 )
 
 @Immutable
 data class KeepAliveStatus(
     val ignoringBatteryOptimizations: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val floatingWindowVisible: Boolean = false,
     val wakeLockHeld: Boolean = false,
     val wifiLockHeld: Boolean = false,
     val standbyBucketLabel: String = "",

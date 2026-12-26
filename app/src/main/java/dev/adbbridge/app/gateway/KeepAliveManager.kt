@@ -42,14 +42,33 @@ class KeepAliveManager(
     private val lock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile private var floatingVisibleProvider: () -> Boolean = { false }
 
     private val _status = MutableStateFlow(snapshotStatus())
     val status: StateFlow<KeepAliveStatus> = _status.asStateFlow()
+
+    fun bindFloatingVisibleProvider(provider: () -> Boolean) {
+        floatingVisibleProvider = provider
+    }
 
     fun isIgnoringBatteryOptimizations(): Boolean {
         return runCatching {
             powerManager?.isIgnoringBatteryOptimizations(appContext.packageName) == true
         }.getOrDefault(false)
+    }
+
+    fun canDrawOverlays(): Boolean {
+        return runCatching { Settings.canDrawOverlays(appContext) }.getOrDefault(false)
+    }
+
+    fun buildOverlayPermissionIntent(): Intent {
+        val direct = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${appContext.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return if (direct.resolveActivity(appContext.packageManager) != null) direct else buildAppDetailsIntent()
     }
 
     fun getStandbyBucketLabel(): String {
@@ -177,6 +196,8 @@ class KeepAliveManager(
         }
         return KeepAliveStatus(
             ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(),
+            overlayPermissionGranted = canDrawOverlays(),
+            floatingWindowVisible = runCatching { floatingVisibleProvider() }.getOrDefault(false),
             wakeLockHeld = wlHeld,
             wifiLockHeld = wifiHeld,
             standbyBucketLabel = getStandbyBucketLabel(),

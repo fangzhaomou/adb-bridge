@@ -167,6 +167,7 @@ class BridgeGatewayService : Service() {
         restoreJob = serviceScope.launch(Dispatchers.IO) {
             if (includeBootLocal5555) {
                 runCatching { app.adbEngine.setLocalWirelessAdb(enable = true, port = 5555) }
+                    .getOrNull()?.onSuccess { app.updateLocalWirelessStatus(it) }
             }
             if (wantHttp && !app.gatewayStatus.value.running) {
                 startHttpGateway(app)
@@ -225,6 +226,8 @@ class BridgeGatewayService : Service() {
                 }
                 if (foregroundActive) {
                     refreshForegroundOrStop(app)
+                } else {
+                    app.syncFloatingOverlay()
                 }
             }
         }
@@ -319,6 +322,7 @@ class BridgeGatewayService : Service() {
         }
         syncKeepAliveLocks(app)
         registerNetworkMonitor(app)
+        app.syncFloatingOverlay()
         ensureChannel()
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, buildNotification(app))
@@ -328,6 +332,7 @@ class BridgeGatewayService : Service() {
         foregroundActive = false
         unregisterNetworkMonitor()
         app.keepAliveManager.releaseLocks()
+        app.syncFloatingOverlay()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -446,6 +451,13 @@ class BridgeGatewayService : Service() {
                 action = ACTION_STOP_TUNNEL
             }
             context.startService(intent)
+        }
+
+        fun stopAll(context: Context) {
+            val intent = Intent(context, BridgeGatewayService::class.java).apply {
+                action = ACTION_STOP_ALL
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun restoreSaved(context: Context, includeBootLocal5555: Boolean = false) {

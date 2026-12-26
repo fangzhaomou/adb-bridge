@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Usb
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -161,6 +163,8 @@ fun GatewayScreen(
     onToggleKeepAliveAutoRecover: (Boolean) -> Unit,
     onToggleKeepAliveAutoBoot: (Boolean) -> Unit,
     onToggleKeepAliveBoot5555: (Boolean) -> Unit,
+    onToggleFloatingWindow: (Boolean) -> Unit,
+    onToggleFloatingOnlyWhenActive: (Boolean) -> Unit,
     onRequestBatteryOpt: () -> Unit,
     onOpenAutoStartSettings: () -> Unit,
     onApplyRootKeepAlive: () -> Unit
@@ -491,6 +495,8 @@ fun GatewayScreen(
                 onToggleAutoRecover = onToggleKeepAliveAutoRecover,
                 onToggleAutoBoot = onToggleKeepAliveAutoBoot,
                 onToggleBoot5555 = onToggleKeepAliveBoot5555,
+                onToggleFloatingWindow = onToggleFloatingWindow,
+                onToggleFloatingOnlyWhenActive = onToggleFloatingOnlyWhenActive,
                 onRequestBatteryOpt = onRequestBatteryOpt,
                 onOpenAutoStartSettings = onOpenAutoStartSettings,
                 onApplyRootKeepAlive = onApplyRootKeepAlive
@@ -1283,6 +1289,8 @@ private fun KeepAliveControlPanel(
     onToggleAutoRecover: (Boolean) -> Unit,
     onToggleAutoBoot: (Boolean) -> Unit,
     onToggleBoot5555: (Boolean) -> Unit,
+    onToggleFloatingWindow: (Boolean) -> Unit,
+    onToggleFloatingOnlyWhenActive: (Boolean) -> Unit,
     onRequestBatteryOpt: () -> Unit,
     onOpenAutoStartSettings: () -> Unit,
     onApplyRootKeepAlive: () -> Unit
@@ -1342,6 +1350,38 @@ private fun KeepAliveControlPanel(
                     )
                 }
             )
+            NativeListRow(
+                title = "状态悬浮窗",
+                subtitle = when {
+                    st.floatingWindowVisible -> "显示中 · 可拖动贴边，轻点展开快捷控制"
+                    cfg.floatingWindowEnabled && !st.overlayPermissionGranted -> "需授予悬浮窗权限，点击开关立即授权"
+                    cfg.floatingWindowEnabled && cfg.floatingOnlyWhenActive -> "已开启 · 网关 / 穿透 / 5555 运行时自动显示"
+                    else -> "桌面常驻状态胶囊，随时感知在线状态并提升存活"
+                },
+                leadingIcon = Icons.Outlined.PictureInPictureAlt,
+                isCurrent = st.floatingWindowVisible,
+                trailingContent = {
+                    Switch(
+                        checked = cfg.floatingWindowEnabled,
+                        onCheckedChange = onToggleFloatingWindow,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                    )
+                }
+            )
+            if (cfg.floatingWindowEnabled) {
+                NativeListRow(
+                    title = "仅运行中显示浮窗",
+                    subtitle = "网关、穿透与本机 5555 均关闭时自动隐藏浮窗",
+                    leadingIcon = Icons.Outlined.Visibility,
+                    trailingContent = {
+                        Switch(
+                            checked = cfg.floatingOnlyWhenActive,
+                            onCheckedChange = onToggleFloatingOnlyWhenActive,
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                        )
+                    }
+                )
+            }
             NativeListRow(
                 title = "锁屏 CPU & Wi-Fi 锁",
                 subtitle = if (st.locksActive) {

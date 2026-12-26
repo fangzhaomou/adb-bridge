@@ -167,6 +167,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val ver = verDeferred.await()
                 val root = rootDeferred.await()
                 val localAdb = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
+                app.updateLocalWirelessStatus(localAdb)
 
                 _homeState.update {
                     it.copy(adbVersion = ver, rootMode = root || localAdb.supported, lanIp = lan, localWirelessAdb = localAdb)
@@ -532,6 +533,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val ip = engine.getLocalLanIp(forceRefresh = force)
             val list = engine.listDevices(enrichDetails = true, forceRefreshMeta = force)
             val localStatus = engine.getLocalWirelessAdbStatus(forceRefreshRoot = force)
+            app.updateLocalWirelessStatus(localStatus)
             val saved = configStore.loadSavedWirelessDevices()
             _homeState.update {
                 it.copy(
@@ -558,6 +560,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val list = engine.listDevices(enrichDetails = true, forceRefreshMeta = true)
             val root = engine.isRootAvailable(forceRefresh = true)
             val localStatus = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
+            app.updateLocalWirelessStatus(localStatus)
             _homeState.update { it.copy(rootMode = root || localStatus.supported, localWirelessAdb = localStatus) }
             _gatewayState.update { it.copy(localWirelessAdb = localStatus) }
             applyDeviceList(list)
@@ -852,12 +855,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             setGlobalBusy(true)
             try {
                 engine.setLocalWirelessAdb(enable, port).onSuccess { st ->
+                    app.updateLocalWirelessStatus(st)
                     _homeState.update { it.copy(rootMode = it.rootMode || st.supported, localWirelessAdb = st) }
                     _gatewayState.update { it.copy(localWirelessAdb = st) }
                     val detail = st.address.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                     emitToast(if (st.enabled) "本机 ${st.port} ADB 服务已开启$detail" else "本机 ${st.port} ADB 服务已关闭")
                 }.onFailure { ex ->
                     val latest = engine.getLocalWirelessAdbStatus(forceRefreshRoot = false)
+                    app.updateLocalWirelessStatus(latest)
                     _homeState.update { it.copy(rootMode = it.rootMode || latest.supported, localWirelessAdb = latest) }
                     _gatewayState.update { it.copy(localWirelessAdb = latest) }
                     emitToast(ex.message ?: "切换本机 5555 失败")
@@ -1690,9 +1695,58 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshKeepAliveStatus() {
         viewModelScope.launch(Dispatchers.IO) {
+            val cfg = configStore.loadKeepAliveConfig()
+            app.syncFloatingOverlay()
             val st = app.keepAliveManager.refreshStatus()
-            _gatewayState.update { it.copy(keepAliveStatus = st) }
+            _gatewayState.update { it.copy(keepAliveConfig = cfg, keepAliveStatus = st) }
         }
+    }
+
+    fun toggleFloatingWindow(enabled: Boolean) {
+        if (!enabled) {
+            val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(floatingWindowEnabled = false))
+            _gatewayState.update { it.copy(keepAliveConfig = next) }
+            app.syncFloatingOverlay()
+            refreshKeepAliveStatus()
+            emitToast("已关闭状态悬浮窗")
+            return
+        }
+        viewModelScope.launch {
+            var granted = withContext(Dispatchers.IO) { app.keepAliveManager.canDrawOverlays() }
+            if (!granted) {
+                // On rooted devices, grant SYSTEM_ALERT_WINDOW silently via appops to save a settings round-trip
+                engine.grantOverlayPermissionWithRoot(app.packageName)
+                granted = withContext(Dispatchers.IO) { app.keepAliveManager.canDrawOverlays() }
+            }
+            val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(floatingWindowEnabled = true))
+            _gatewayState.update { it.copy(keepAliveConfig = next) }
+            if (granted) {
+                app.syncFloatingOverlay()
+                refreshKeepAliveStatus()
+                val anyActive = _gatewayState.value.status.running ||
+                    _gatewayState.value.qrRuntime.running ||
+                    _gatewayState.value.localWirelessAdb.enabled
+                emitToast(
+                    if (next.floatingOnlyWhenActive && !anyActive) {
+                        "悬浮窗已开启（启动网关、穿透或 5555 时自动显示）"
+                    } else {
+                        "状态悬浮窗已开启，可拖动贴边、轻点展开"
+                    }
+                )
+            } else {
+                refreshKeepAliveStatus()
+                emitToast("请授予「显示在其他应用上层」权限，返回后自动显示悬浮窗")
+                runCatching { app.startActivity(app.keepAliveManager.buildOverlayPermissionIntent()) }
+            }
+        }
+    }
+
+    fun toggleFloatingOnlyWhenActive(onlyWhenActive: Boolean) {
+        val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(floatingOnlyWhenActive = onlyWhenActive))
+        _gatewayState.update { it.copy(keepAliveConfig = next) }
+        app.syncFloatingOverlay()
+        refreshKeepAliveStatus()
+        emitToast(if (onlyWhenActive) "悬浮窗将在无运行服务时自动隐藏" else "悬浮窗已设为常驻显示")
     }
 
     fun toggleKeepAliveWakeLock(enabled: Boolean) {
