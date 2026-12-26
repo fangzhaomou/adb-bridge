@@ -5,11 +5,13 @@ import android.content.ComponentCallbacks2
 import dev.adbbridge.app.data.adb.AdbEngine
 import dev.adbbridge.app.data.model.ApiAuditEntry
 import dev.adbbridge.app.data.model.GatewayRuntimeStatus
+import dev.adbbridge.app.data.model.KeepAliveStatus
 import dev.adbbridge.app.data.model.QrProxyTunnelRuntime
 import dev.adbbridge.app.data.prefs.BridgeConfigStore
 import dev.adbbridge.app.data.tunnel.QrProxyApiClient
 import dev.adbbridge.app.data.tunnel.QrProxyTunnelManager
 import dev.adbbridge.app.gateway.BridgeHttpServer
+import dev.adbbridge.app.gateway.KeepAliveManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,6 +55,13 @@ class AdbBridgeApp : Application() {
 
     val qrProxyRuntime: StateFlow<QrProxyTunnelRuntime>
         get() = qrProxyTunnel.runtime
+
+    val keepAliveManager: KeepAliveManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        KeepAliveManager(this, configStore)
+    }
+
+    val keepAliveStatus: StateFlow<KeepAliveStatus>
+        get() = keepAliveManager.status
 
     private val _gatewayStatus = MutableStateFlow(GatewayRuntimeStatus())
     val gatewayStatus: StateFlow<GatewayRuntimeStatus> = _gatewayStatus.asStateFlow()

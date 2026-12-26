@@ -177,10 +177,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             // Defer non-Home prefs (Shell history, custom quick commands, Gateway & qr-proxy config) until after Home renders
             val cfg = configStore.load()
             val qrCfg = configStore.loadQrProxyConfig()
+            val kaCfg = configStore.loadKeepAliveConfig()
+            val kaStatus = app.keepAliveManager.refreshStatus()
             val history = configStore.loadShellHistory()
             val customs = configStore.loadCustomQuickCommands()
             _shellState.update { it.copy(shellHistory = history, customQuickCommands = customs) }
-            _gatewayState.update { it.copy(config = cfg, qrConfig = qrCfg) }
+            _gatewayState.update {
+                it.copy(
+                    config = cfg,
+                    qrConfig = qrCfg,
+                    keepAliveConfig = kaCfg,
+                    keepAliveStatus = kaStatus
+                )
+            }
 
             launch {
                 app.qrProxyRuntime.collect { rt ->
@@ -188,6 +197,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(tunnelRunning = rt.running, tunnelConnected = rt.connected)
                     }
                     _gatewayState.update { it.copy(qrRuntime = rt) }
+                }
+            }
+            launch {
+                app.keepAliveStatus.collect { ka ->
+                    _gatewayState.update { it.copy(keepAliveStatus = ka) }
                 }
             }
         }
@@ -406,6 +420,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         stopScrcpyIfInitialized()
         _gatewayState.update { it.copy(initialTab = initialTab) }
         _rootState.update { it.copy(route = BridgeRoute.GATEWAY) }
+        refreshKeepAliveStatus()
         val gw = _gatewayState.value
         if (gw.qrConfig.isConfigured && gw.qrServerStatus == null && !gw.isRefreshingTunnel) {
             refreshQrProxyStatus(silent = true)
@@ -1669,6 +1684,87 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissIssuedP2p() {
         _gatewayState.update { it.copy(lastIssuedP2p = null) }
+    }
+
+    // ---- Background Keep-Alive & Root Exemption ----
+
+    fun refreshKeepAliveStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val st = app.keepAliveManager.refreshStatus()
+            _gatewayState.update { it.copy(keepAliveStatus = st) }
+        }
+    }
+
+    fun toggleKeepAliveWakeLock(enabled: Boolean) {
+        val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(holdWakeAndWifiLock = enabled))
+        _gatewayState.update { it.copy(keepAliveConfig = next) }
+        if (_gatewayState.value.status.running || _gatewayState.value.qrRuntime.running) {
+            BridgeGatewayService.syncLocks(app)
+        }
+        emitToast(if (enabled) "运行期已启用锁屏 CPU 与 Wi-Fi 保活" else "已关闭运行期锁屏保活")
+    }
+
+    fun toggleKeepAliveAutoRecover(enabled: Boolean) {
+        val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(autoRecoverOnKill = enabled))
+        _gatewayState.update { it.copy(keepAliveConfig = next) }
+        emitToast(if (enabled) "已开启被系统回收自动恢复" else "已关闭自动恢复")
+    }
+
+    fun toggleKeepAliveAutoBoot(enabled: Boolean) {
+        val next = configStore.saveKeepAliveConfig(_gatewayState.value.keepAliveConfig.copy(autoStartOnBoot = enabled))
+        _gatewayState.update { it.copy(keepAliveConfig = next) }
+        emitToast(if (enabled) "已开启开机自动恢复（请同步在系统开启自启动）" else "已关闭开机自动恢复")
+    }
+
+    fun toggleKeepAliveBoot5555(enabled: Boolean) {
+        val cur = _gatewayState.value.keepAliveConfig
+        val next = configStore.saveKeepAliveConfig(
+            cur.copy(
+                autoStartOnBoot = if (enabled) true else cur.autoStartOnBoot,
+                autoEnableLocal5555OnBoot = enabled
+            )
+        )
+        _gatewayState.update { it.copy(keepAliveConfig = next) }
+        emitToast(if (enabled) "开机将自动通过 Root 开启本机 5555" else "已关闭开机自动开启本机 5555")
+    }
+
+    fun requestBatteryOptimizationExemption() {
+        runCatching {
+            app.startActivity(app.keepAliveManager.buildRequestIgnoreBatteryOptimizationIntent())
+        }.onFailure {
+            emitToast("无法打开电池优化设置，请在系统「应用信息 → 省电策略」选择无限制")
+        }
+    }
+
+    fun openOemAutoStartSettings() {
+        runCatching {
+            app.startActivity(app.keepAliveManager.buildOemAutoStartIntent())
+        }.onFailure {
+            emitToast("无法直达自启动设置，请在系统安全中心中允许 AdbBridge 自启动")
+        }
+    }
+
+    fun applyRootKeepAliveExemption() {
+        if (_gatewayState.value.isApplyingRootKeepAlive) return
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isApplyingRootKeepAlive = true) }
+            setGlobalBusy(true)
+            try {
+                engine.applyRootKeepAliveExemption(app.packageName).onSuccess { msg ->
+                    configStore.markRootKeepAliveApplied(true)
+                    val refreshed = withContext(Dispatchers.IO) {
+                        app.keepAliveManager.refreshStatus(lastMessage = msg)
+                    }
+                    _gatewayState.update { it.copy(keepAliveStatus = refreshed) }
+                    emitToast(msg)
+                }.onFailure { ex ->
+                    emitToast(ex.message ?: "Root 保活加固失败")
+                }
+            } finally {
+                _gatewayState.update { it.copy(isApplyingRootKeepAlive = false) }
+                setGlobalBusy(false)
+            }
+        }
     }
 
     // ---- Cloudflare OTA App Updates ----

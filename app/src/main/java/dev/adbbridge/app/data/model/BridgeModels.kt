@@ -530,3 +530,26 @@ data class QrProxyIssuedP2pToken(
     val expiresAtMs: Long,
     val shareUri: String = ""
 )
+
+// ---- 后台保活配置与实时状态 ----
+
+@Immutable
+@Serializable
+data class KeepAliveConfig(
+    val holdWakeAndWifiLock: Boolean = true,
+    val autoRecoverOnKill: Boolean = true,
+    val autoStartOnBoot: Boolean = false,
+    val autoEnableLocal5555OnBoot: Boolean = false
+)
+
+@Immutable
+data class KeepAliveStatus(
+    val ignoringBatteryOptimizations: Boolean = false,
+    val wakeLockHeld: Boolean = false,
+    val wifiLockHeld: Boolean = false,
+    val standbyBucketLabel: String = "",
+    val rootExemptApplied: Boolean = false,
+    val lastMessage: String = ""
+) {
+    val locksActive: Boolean get() = wakeLockHeld || wifiLockHeld
+}

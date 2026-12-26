@@ -9,6 +9,8 @@ import dev.adbbridge.app.data.model.EnableWirelessResult
 import dev.adbbridge.app.data.model.GatewayConfig
 import dev.adbbridge.app.data.model.GatewayRuntimeStatus
 import dev.adbbridge.app.data.model.InstalledAppInfo
+import dev.adbbridge.app.data.model.KeepAliveConfig
+import dev.adbbridge.app.data.model.KeepAliveStatus
 import dev.adbbridge.app.data.model.LanScanProgress
 import dev.adbbridge.app.data.model.LocalWirelessAdbStatus
 import dev.adbbridge.app.data.model.MdnsServiceInfo
@@ -157,7 +159,10 @@ data class GatewayUiState(
     val isRefreshingTunnel: Boolean = false,
     val isMutatingMapping: Boolean = false,
     val tunnelError: String = "",
-    val lastIssuedP2p: QrProxyIssuedP2pToken? = null
+    val lastIssuedP2p: QrProxyIssuedP2pToken? = null,
+    val keepAliveConfig: KeepAliveConfig = KeepAliveConfig(),
+    val keepAliveStatus: KeepAliveStatus = KeepAliveStatus(),
+    val isApplyingRootKeepAlive: Boolean = false
 )
 
 /** Isolated OTA Update dialog/download state — zero recomposition impact on active workspace screens. */

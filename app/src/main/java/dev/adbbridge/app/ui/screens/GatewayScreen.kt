@@ -23,6 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -34,13 +37,16 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -150,7 +156,14 @@ fun GatewayScreen(
     onDeleteMapping: (String) -> Unit,
     onShareMappingP2p: (QrProxyMapping, Boolean) -> Unit,
     onDismissIssuedP2p: () -> Unit,
-    onToggleLocalWireless: (Boolean, Int) -> Unit
+    onToggleLocalWireless: (Boolean, Int) -> Unit,
+    onToggleKeepAliveWakeLock: (Boolean) -> Unit,
+    onToggleKeepAliveAutoRecover: (Boolean) -> Unit,
+    onToggleKeepAliveAutoBoot: (Boolean) -> Unit,
+    onToggleKeepAliveBoot5555: (Boolean) -> Unit,
+    onRequestBatteryOpt: () -> Unit,
+    onOpenAutoStartSettings: () -> Unit,
+    onApplyRootKeepAlive: () -> Unit
 ) {
     val c = NativeTheme.colors
     val layout = BridgeLayout.current
@@ -471,6 +484,19 @@ fun GatewayScreen(
             )
         }
 
+        val keepAlivePanel: @Composable () -> Unit = {
+            KeepAliveControlPanel(
+                state = state,
+                onToggleWakeLock = onToggleKeepAliveWakeLock,
+                onToggleAutoRecover = onToggleKeepAliveAutoRecover,
+                onToggleAutoBoot = onToggleKeepAliveAutoBoot,
+                onToggleBoot5555 = onToggleKeepAliveBoot5555,
+                onRequestBatteryOpt = onRequestBatteryOpt,
+                onOpenAutoStartSettings = onOpenAutoStartSettings,
+                onApplyRootKeepAlive = onApplyRootKeepAlive
+            )
+        }
+
         if (gatewayTab == 0) {
             HttpGatewayTabContent(
                 state = state,
@@ -488,6 +514,7 @@ fun GatewayScreen(
                 onToggleReadOnly = onToggleReadOnly,
                 onTogglePreferRoot = onTogglePreferRoot,
                 onClearAudit = onClearAudit,
+                keepAlivePanel = keepAlivePanel,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         } else {
@@ -512,6 +539,7 @@ fun GatewayScreen(
                 onShareMappingP2p = { onShareMappingP2p(it, false) },
                 onToggleLocalWireless = onToggleLocalWireless,
                 onCopy = onCopy,
+                keepAlivePanel = keepAlivePanel,
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         }
@@ -532,6 +560,7 @@ private fun HttpGatewayTabContent(
     onToggleReadOnly: (Boolean) -> Unit,
     onTogglePreferRoot: (Boolean) -> Unit,
     onClearAudit: () -> Unit,
+    keepAlivePanel: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val c = NativeTheme.colors
@@ -637,6 +666,8 @@ private fun HttpGatewayTabContent(
                 )
             }
         }
+
+        keepAlivePanel()
     }
 
     val rightCol: @Composable () -> Unit = {
@@ -759,6 +790,7 @@ private fun QrProxyTunnelTabContent(
     onShareMappingP2p: (QrProxyMapping) -> Unit,
     onToggleLocalWireless: (Boolean, Int) -> Unit,
     onCopy: (String, String) -> Unit,
+    keepAlivePanel: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val c = NativeTheme.colors
@@ -948,6 +980,8 @@ private fun QrProxyTunnelTabContent(
                 )
             }
         }
+
+        keepAlivePanel()
 
         // Tunnel Runtime Logs
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1238,6 +1272,140 @@ private fun QrProxyTunnelTabContent(
         ) {
             leftCol()
             rightCol()
+        }
+    }
+}
+
+@Composable
+private fun KeepAliveControlPanel(
+    state: GatewayUiState,
+    onToggleWakeLock: (Boolean) -> Unit,
+    onToggleAutoRecover: (Boolean) -> Unit,
+    onToggleAutoBoot: (Boolean) -> Unit,
+    onToggleBoot5555: (Boolean) -> Unit,
+    onRequestBatteryOpt: () -> Unit,
+    onOpenAutoStartSettings: () -> Unit,
+    onApplyRootKeepAlive: () -> Unit
+) {
+    val c = NativeTheme.colors
+    val cfg = state.keepAliveConfig
+    val st = state.keepAliveStatus
+    val bucketText = st.standbyBucketLabel.ifBlank { "标准" }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        NativeSectionLabel(
+            title = "后台保活",
+            trailing = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    NativeLiveDot(
+                        color = if (st.ignoringBatteryOptimizations) c.success else c.tint,
+                        pulsing = st.locksActive,
+                        size = 6.dp
+                    )
+                    Text(
+                        text = if (st.ignoringBatteryOptimizations) "已豁免 · $bucketText" else "建议豁免 · $bucketText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (st.ignoringBatteryOptimizations) c.success else c.tint
+                    )
+                }
+            }
+        )
+        NativeGlassPanel(radius = NativeRadius.panel, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            NativeListRow(
+                title = "电池优化白名单",
+                subtitle = if (st.ignoringBatteryOptimizations) {
+                    "已设为无限制 · 息屏不冻结"
+                } else {
+                    "未豁免 · 息屏后系统易冻结长连接"
+                },
+                leadingIcon = Icons.Outlined.BatteryChargingFull,
+                trailingValue = if (st.ignoringBatteryOptimizations) "已豁免" else "去设置",
+                isCurrent = !st.ignoringBatteryOptimizations,
+                showChevron = true,
+                onClick = onRequestBatteryOpt
+            )
+            NativeListRow(
+                title = "Root 深度保活豁免",
+                subtitle = "一键写入 Doze 白名单 + 后台常驻 + 活跃待机桶",
+                leadingIcon = Icons.Outlined.Security,
+                trailingContent = {
+                    NativeRowActionPill(
+                        label = when {
+                            state.isApplyingRootKeepAlive -> "加固中"
+                            st.rootExemptApplied && st.ignoringBatteryOptimizations -> "重新加固"
+                            else -> "一键加固"
+                        },
+                        primary = !st.ignoringBatteryOptimizations,
+                        loading = state.isApplyingRootKeepAlive,
+                        enabled = !state.isApplyingRootKeepAlive,
+                        onClick = onApplyRootKeepAlive
+                    )
+                }
+            )
+            NativeListRow(
+                title = "锁屏 CPU & Wi-Fi 锁",
+                subtitle = if (st.locksActive) {
+                    "当前已持有 WakeLock + 低延迟 Wi-Fi 锁"
+                } else {
+                    "仅在网关或穿透运行时持有，停止即释放"
+                },
+                leadingIcon = Icons.Outlined.Bolt,
+                isCurrent = st.locksActive,
+                trailingContent = {
+                    Switch(
+                        checked = cfg.holdWakeAndWifiLock,
+                        onCheckedChange = onToggleWakeLock,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                    )
+                }
+            )
+            NativeListRow(
+                title = "被系统回收自动恢复",
+                subtitle = "START_STICKY 进程重建后自动恢复网关与穿透",
+                leadingIcon = Icons.Outlined.Autorenew,
+                trailingContent = {
+                    Switch(
+                        checked = cfg.autoRecoverOnKill,
+                        onCheckedChange = onToggleAutoRecover,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                    )
+                }
+            )
+            NativeListRow(
+                title = "开机自动恢复",
+                subtitle = "设备重启后自动恢复上次开启的网关与穿透",
+                leadingIcon = Icons.Outlined.PowerSettingsNew,
+                trailingContent = {
+                    Switch(
+                        checked = cfg.autoStartOnBoot,
+                        onCheckedChange = onToggleAutoBoot,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                    )
+                }
+            )
+            if (cfg.autoStartOnBoot) {
+                NativeListRow(
+                    title = "开机同步开启本机 5555",
+                    subtitle = "重启后自动通过 Root 启动本机 5555 ADB",
+                    leadingIcon = Icons.Outlined.SettingsEthernet,
+                    trailingContent = {
+                        Switch(
+                            checked = cfg.autoEnableLocal5555OnBoot,
+                            onCheckedChange = onToggleBoot5555,
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = c.tint)
+                        )
+                    }
+                )
+            }
+            NativeListRow(
+                title = "系统自启动与后台策略",
+                subtitle = "在 HyperOS / 厂商安全中心允许自启动与无限制",
+                leadingIcon = Icons.Outlined.Tune,
+                trailingValue = "打开",
+                showChevron = true,
+                showDivider = false,
+                onClick = onOpenAutoStartSettings
+            )
         }
     }
 }

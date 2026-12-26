@@ -3,6 +3,7 @@ package dev.adbbridge.app.data.prefs
 import android.content.Context
 import dev.adbbridge.app.BuildConfig
 import dev.adbbridge.app.data.model.GatewayConfig
+import dev.adbbridge.app.data.model.KeepAliveConfig
 import dev.adbbridge.app.data.model.QrProxyConfig
 import dev.adbbridge.app.data.model.QuickShellCommand
 import dev.adbbridge.app.data.model.SavedWirelessDevice
@@ -33,6 +34,7 @@ class BridgeConfigStore(context: Context) {
     @Volatile private var cachedQuickCommands: List<QuickShellCommand>? = null
     @Volatile private var cachedThemeName: String? = null
     @Volatile private var cachedQrProxyConfig: QrProxyConfig? = null
+    @Volatile private var cachedKeepAliveConfig: KeepAliveConfig? = null
 
     fun load(): GatewayConfig {
         cachedConfig?.let { return it }
@@ -391,6 +393,53 @@ class BridgeConfigStore(context: Context) {
         return clean
     }
 
+    // ---- Keep-Alive Config & Desired Running Intents ----
+
+    fun loadKeepAliveConfig(): KeepAliveConfig {
+        cachedKeepAliveConfig?.let { return it }
+        synchronized(this) {
+            cachedKeepAliveConfig?.let { return it }
+            val raw = prefs.getString(KEY_KEEP_ALIVE_CONFIG, null).orEmpty()
+            val cfg = if (raw.isBlank()) {
+                KeepAliveConfig()
+            } else {
+                runCatching { json.decodeFromString<KeepAliveConfig>(raw) }.getOrDefault(KeepAliveConfig())
+            }
+            cachedKeepAliveConfig = cfg
+            return cfg
+        }
+    }
+
+    @Synchronized
+    fun saveKeepAliveConfig(config: KeepAliveConfig): KeepAliveConfig {
+        val clean = if (!config.autoStartOnBoot) {
+            config.copy(autoEnableLocal5555OnBoot = false)
+        } else {
+            config
+        }
+        cachedKeepAliveConfig = clean
+        prefs.edit().putString(KEY_KEEP_ALIVE_CONFIG, json.encodeToString(clean)).apply()
+        return clean
+    }
+
+    fun isDesiredHttpGatewayRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_HTTP_RUNNING, false)
+
+    fun setDesiredHttpGatewayRunning(running: Boolean) {
+        prefs.edit().putBoolean(KEY_DESIRED_HTTP_RUNNING, running).apply()
+    }
+
+    fun isDesiredTunnelRunning(): Boolean = prefs.getBoolean(KEY_DESIRED_TUNNEL_RUNNING, false)
+
+    fun setDesiredTunnelRunning(running: Boolean) {
+        prefs.edit().putBoolean(KEY_DESIRED_TUNNEL_RUNNING, running).apply()
+    }
+
+    fun hasAppliedRootKeepAlive(): Boolean = prefs.getBoolean(KEY_ROOT_KEEP_ALIVE_APPLIED, false)
+
+    fun markRootKeepAliveApplied(applied: Boolean) {
+        prefs.edit().putBoolean(KEY_ROOT_KEEP_ALIVE_APPLIED, applied).apply()
+    }
+
     private fun generateTokenHex(): String {
         val bytes = ByteArray(32)
         random.nextBytes(bytes)
@@ -417,5 +466,9 @@ class BridgeConfigStore(context: Context) {
         private const val KEY_ADB_VERSION = "cached_adb_version"
         private const val KEY_IGNORED_UPDATE_CODE = "ignored_update_version_code"
         private const val KEY_QR_PROXY_CONFIG = "qr_proxy_config_json"
+        private const val KEY_KEEP_ALIVE_CONFIG = "keep_alive_config_json"
+        private const val KEY_DESIRED_HTTP_RUNNING = "desired_http_gateway_running"
+        private const val KEY_DESIRED_TUNNEL_RUNNING = "desired_tunnel_running"
+        private const val KEY_ROOT_KEEP_ALIVE_APPLIED = "root_keep_alive_applied"
     }
 }

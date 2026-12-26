@@ -770,6 +770,40 @@ class AdbEngine(
         }.getOrDefault(false)
     }
 
+    /**
+     * Applies comprehensive Root-level background keep-alive exemptions for Android 10–16 & HyperOS:
+     * - Doze deviceidle whitelist (`dumpsys deviceidle whitelist +pkg`)
+     * - AppOps background execution & wake-lock allow (`RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, `WAKE_LOCK`, `AUTO_START`)
+     * - Standby bucket promotion to `active` (`am set-standby-bucket pkg active`)
+     */
+    suspend fun applyRootKeepAliveExemption(packageName: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!isRootAvailable(forceRefresh = true, ignorePreference = true)) {
+            return@withContext Result.failure(
+                IllegalStateException("未获取 Root 权限，请在 Magisk / KernelSU 授权后重试，或点击上方「电池优化白名单」手动开启无限制")
+            )
+        }
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || !pkg.all { it.isLetterOrDigit() || it == '.' || it == '_' }) {
+            return@withContext Result.failure(IllegalArgumentException("无效包名"))
+        }
+        val cmd = buildRootKeepAliveShellCommand(pkg)
+        val res = execRootShell(cmd, 12)
+        if (!res.isSuccess) {
+            return@withContext Result.failure(IllegalStateException(res.combined.ifBlank { "执行 Root 保活加固失败" }))
+        }
+        Result.success("已通过 Root 写入 Doze 白名单、后台常驻权限与活跃待机分组")
+    }
+
+    internal fun buildRootKeepAliveShellCommand(pkg: String): String =
+        listOf(
+            "dumpsys deviceidle whitelist +$pkg",
+            "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null || true",
+            "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true",
+            "cmd appops set $pkg WAKE_LOCK allow 2>/dev/null || true",
+            "cmd appops set $pkg AUTO_START allow 2>/dev/null || true",
+            "am set-standby-bucket $pkg active 2>/dev/null || true"
+        ).joinToString("; ")
+
     suspend fun runShell(serial: String, command: String, timeoutSec: Int = 15): ShellExecResult =
         withContext(Dispatchers.IO) {
             val target = serial.trim()

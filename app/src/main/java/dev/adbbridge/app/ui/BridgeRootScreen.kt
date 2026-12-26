@@ -238,7 +238,14 @@ fun AdbBridgeRoot(
                                             onDeleteMapping = viewModel::deleteQrProxyMapping,
                                             onShareMappingP2p = viewModel::shareQrProxyMappingP2p,
                                             onDismissIssuedP2p = viewModel::dismissIssuedP2p,
-                                            onToggleLocalWireless = viewModel::toggleLocalWirelessAdb
+                                            onToggleLocalWireless = viewModel::toggleLocalWirelessAdb,
+                                            onToggleKeepAliveWakeLock = viewModel::toggleKeepAliveWakeLock,
+                                            onToggleKeepAliveAutoRecover = viewModel::toggleKeepAliveAutoRecover,
+                                            onToggleKeepAliveAutoBoot = viewModel::toggleKeepAliveAutoBoot,
+                                            onToggleKeepAliveBoot5555 = viewModel::toggleKeepAliveBoot5555,
+                                            onRequestBatteryOpt = viewModel::requestBatteryOptimizationExemption,
+                                            onOpenAutoStartSettings = viewModel::openOemAutoStartSettings,
+                                            onApplyRootKeepAlive = viewModel::applyRootKeepAliveExemption
                                         )
                                     }
                             }
