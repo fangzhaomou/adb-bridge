@@ -5,7 +5,10 @@ import android.content.ComponentCallbacks2
 import dev.adbbridge.app.data.adb.AdbEngine
 import dev.adbbridge.app.data.model.ApiAuditEntry
 import dev.adbbridge.app.data.model.GatewayRuntimeStatus
+import dev.adbbridge.app.data.model.QrProxyTunnelRuntime
 import dev.adbbridge.app.data.prefs.BridgeConfigStore
+import dev.adbbridge.app.data.tunnel.QrProxyApiClient
+import dev.adbbridge.app.data.tunnel.QrProxyTunnelManager
 import dev.adbbridge.app.gateway.BridgeHttpServer
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +42,17 @@ class AdbBridgeApp : Application() {
             }
         )
     }
+
+    val qrProxyApi: QrProxyApiClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        QrProxyApiClient()
+    }
+
+    val qrProxyTunnel: QrProxyTunnelManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        QrProxyTunnelManager(this)
+    }
+
+    val qrProxyRuntime: StateFlow<QrProxyTunnelRuntime>
+        get() = qrProxyTunnel.runtime
 
     private val _gatewayStatus = MutableStateFlow(GatewayRuntimeStatus())
     val gatewayStatus: StateFlow<GatewayRuntimeStatus> = _gatewayStatus.asStateFlow()

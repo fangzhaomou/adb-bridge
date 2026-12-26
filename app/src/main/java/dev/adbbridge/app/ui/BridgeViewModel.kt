@@ -17,12 +17,15 @@ import dev.adbbridge.app.data.model.AdbDeviceInfo
 import dev.adbbridge.app.data.model.InputRequest
 import dev.adbbridge.app.data.model.InstalledAppInfo
 import dev.adbbridge.app.data.model.LocalWirelessAdbStatus
+import dev.adbbridge.app.data.model.QrProxyConfig
+import dev.adbbridge.app.data.model.QrProxyMapping
 import dev.adbbridge.app.data.model.RemoteFileEntry
 import dev.adbbridge.app.data.model.SavedWirelessDevice
 import dev.adbbridge.app.data.parser.AdbParsers
 import dev.adbbridge.app.data.scrcpy.ScrcpyClient
 import dev.adbbridge.app.data.scrcpy.ScrcpyStatus
 import dev.adbbridge.app.data.scrcpy.ScrcpyStreamConfig
+import dev.adbbridge.app.data.tunnel.QrProxyCrypto
 import dev.adbbridge.app.data.update.AppUpdateManager
 import dev.adbbridge.app.gateway.BridgeGatewayService
 import dev.adbbridge.app.ui.state.AppsUiState
@@ -169,15 +172,25 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 _homeState.update {
                     it.copy(adbVersion = ver, rootMode = root, lanIp = lan, localWirelessAdb = localAdb)
                 }
-                _gatewayState.update { it.copy(adbVersion = ver, lanIp = lan) }
+                _gatewayState.update { it.copy(adbVersion = ver, lanIp = lan, localWirelessAdb = localAdb) }
             }
 
-            // Defer non-Home prefs (Shell history, custom quick commands, Gateway config) until after Home renders
+            // Defer non-Home prefs (Shell history, custom quick commands, Gateway & qr-proxy config) until after Home renders
             val cfg = configStore.load()
+            val qrCfg = configStore.loadQrProxyConfig()
             val history = configStore.loadShellHistory()
             val customs = configStore.loadCustomQuickCommands()
             _shellState.update { it.copy(shellHistory = history, customQuickCommands = customs) }
-            _gatewayState.update { it.copy(config = cfg) }
+            _gatewayState.update { it.copy(config = cfg, qrConfig = qrCfg) }
+
+            launch {
+                app.qrProxyRuntime.collect { rt ->
+                    _homeState.update {
+                        it.copy(tunnelRunning = rt.running, tunnelConnected = rt.connected)
+                    }
+                    _gatewayState.update { it.copy(qrRuntime = rt) }
+                }
+            }
         }
 
         // Event-driven ADB device watcher via `host:track-devices-l` (zero busy polling, coalesces startup list)
@@ -393,6 +406,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     fun openGateway() {
         stopScrcpyIfInitialized()
         _rootState.update { it.copy(route = BridgeRoute.GATEWAY) }
+        val gw = _gatewayState.value
+        if (gw.qrConfig.isConfigured && gw.qrServerStatus == null && !gw.isRefreshingTunnel) {
+            refreshQrProxyStatus(silent = true)
+        }
     }
 
     fun navigateHome() {
@@ -510,7 +527,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     savedDevices = saved
                 )
             }
-            _gatewayState.update { it.copy(adbVersion = ver, lanIp = ip) }
+            _gatewayState.update { it.copy(adbVersion = ver, lanIp = ip, localWirelessAdb = localStatus) }
             applyDeviceList(list)
             if (!silent) {
                 emitToast("已刷新 ${list.size} 台设备 (${engine.perfStats.value.lastLatencyDisplay})")
@@ -527,6 +544,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val root = engine.isRootAvailable(forceRefresh = true)
             val localStatus = if (root) engine.getLocalWirelessAdbStatus() else LocalWirelessAdbStatus(supported = false)
             _homeState.update { it.copy(rootMode = root, localWirelessAdb = localStatus) }
+            _gatewayState.update { it.copy(localWirelessAdb = localStatus) }
             applyDeviceList(list)
         }
     }
@@ -815,6 +833,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         runTask {
             engine.setLocalWirelessAdb(enable, port).onSuccess { st ->
                 _homeState.update { it.copy(localWirelessAdb = st) }
+                _gatewayState.update { it.copy(localWirelessAdb = st) }
                 emitToast(if (st.enabled) "本机 5555 已开启" else "本机 5555 已关闭")
             }.onFailure { ex ->
                 emitToast(ex.message ?: "切换失败")
@@ -1307,7 +1326,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // ---- Standalone AI Gateway ----
+    // ---- Standalone Gateway & qr-proxy Reverse Tunnel ----
 
     fun toggleGateway(enable: Boolean) {
         if (enable) {
@@ -1398,6 +1417,244 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             export ADB_BRIDGE_TOKEN="${gw.config.token}"
         """.trimIndent()
         copyText("环境变量", snippet)
+    }
+
+    // ---- qr-proxy Reverse Tunnel Controls ----
+
+    fun saveQrProxyConfig(
+        apiBaseUrl: String,
+        tunnelServerAddr: String,
+        wsUrl: String,
+        licenseKey: String,
+        licenseSecret: String,
+        transport: String,
+        certFingerprint: String
+    ) {
+        val current = _gatewayState.value.qrConfig
+        val saved = configStore.saveQrProxyConfig(
+            QrProxyConfig(
+                apiBaseUrl = apiBaseUrl,
+                tunnelServerAddr = tunnelServerAddr,
+                wsUrl = wsUrl,
+                licenseKey = licenseKey,
+                licenseSecret = licenseSecret,
+                clientId = current.clientId,
+                transport = transport,
+                certFingerprint = certFingerprint
+            )
+        )
+        _gatewayState.update { it.copy(qrConfig = saved, tunnelError = "") }
+        if (saved.isConfigured) {
+            emitToast("已保存穿透配置，正在校验连接...")
+            refreshQrProxyStatus(silent = false)
+        } else {
+            emitToast("已保存配置")
+        }
+    }
+
+    fun refreshQrProxyStatus(silent: Boolean = false) {
+        val cfg = _gatewayState.value.qrConfig
+        if (!cfg.isConfigured) {
+            if (!silent) emitToast("请先配置 qr-proxy License 凭据")
+            return
+        }
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isRefreshingTunnel = true, tunnelError = "") }
+            if (!silent) setGlobalBusy(true)
+            try {
+                app.qrProxyApi.fetchStatus(cfg).onSuccess { serverStatus ->
+                    _gatewayState.update {
+                        it.copy(
+                            qrServerStatus = serverStatus,
+                            tunnelError = ""
+                        )
+                    }
+                    if (!silent) {
+                        val label = serverStatus.licenseName?.takeIf { it.isNotBlank() } ?: serverStatus.licenseKey
+                        emitToast("已同步 $label · ${serverStatus.mappingCount} 条通道")
+                    }
+                }.onFailure { ex ->
+                    val msg = ex.message ?: "无法连接 qr-proxy 服务端"
+                    _gatewayState.update { it.copy(tunnelError = msg) }
+                    if (!silent) emitToast("同步失败：$msg")
+                }
+            } finally {
+                _gatewayState.update { it.copy(isRefreshingTunnel = false) }
+                if (!silent) setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun toggleQrProxyTunnel(enable: Boolean) {
+        if (!enable) {
+            BridgeGatewayService.stopTunnel(app)
+            emitToast("已停止内网穿透")
+            return
+        }
+        val gw = _gatewayState.value
+        val cfg = gw.qrConfig
+        if (!cfg.isConfigured) {
+            emitToast("请先配置 qr-proxy License Key 与 Secret")
+            return
+        }
+        viewModelScope.launch {
+            _events.send(BridgeUiEvent.RequestNotificationPermission)
+            setGlobalBusy(true)
+            try {
+                // Discover authoritative tunnel host/port/fingerprint/wsPath before spawning client binary
+                val latestStatus = app.qrProxyApi.fetchStatus(cfg).getOrNull() ?: gw.qrServerStatus
+                if (latestStatus != null) {
+                    _gatewayState.update { it.copy(qrServerStatus = latestStatus, tunnelError = "") }
+                }
+                val endpoint = QrProxyCrypto.resolveEffectiveTunnelEndpoint(cfg, latestStatus)
+                BridgeGatewayService.startTunnel(app, endpoint)
+                emitToast("正在连接穿透隧道 ${endpoint.serverAddr}...")
+            } catch (ex: Exception) {
+                val msg = ex.message ?: "启动穿透失败"
+                _gatewayState.update { it.copy(tunnelError = msg) }
+                emitToast(msg)
+            } finally {
+                setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun createQrProxyMapping(
+        mappingType: String,
+        protocol: String,
+        clientHost: String,
+        clientPort: Int,
+        accessMode: String,
+        subdomain: String = "",
+        description: String = ""
+    ) {
+        val cfg = _gatewayState.value.qrConfig
+        if (!cfg.isConfigured) {
+            emitToast("请先配置 qr-proxy License 凭据")
+            return
+        }
+        if (clientPort !in 1..65535) {
+            emitToast("端口需为 1–65535")
+            return
+        }
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isMutatingMapping = true, tunnelError = "") }
+            setGlobalBusy(true)
+            try {
+                app.qrProxyApi.createMapping(
+                    config = cfg,
+                    mappingType = mappingType,
+                    protocol = protocol,
+                    clientHost = clientHost,
+                    clientPort = clientPort,
+                    accessMode = accessMode,
+                    subdomain = subdomain,
+                    description = description
+                ).onSuccess { created ->
+                    val statusRes = app.qrProxyApi.fetchStatus(cfg).getOrNull()
+                    if (statusRes != null) {
+                        _gatewayState.update { it.copy(qrServerStatus = statusRes, tunnelError = "") }
+                    }
+                    val fallbackHost = QrProxyCrypto.resolveEffectiveTunnelEndpoint(cfg, statusRes ?: _gatewayState.value.qrServerStatus).publicDisplayHost
+                    val entry = created.resolvePublicEntryDisplay(fallbackHost)
+                    emitToast("通道已创建：$entry")
+                }.onFailure { ex ->
+                    val msg = ex.message ?: "创建穿透通道失败"
+                    _gatewayState.update { it.copy(tunnelError = msg) }
+                    emitToast(msg)
+                }
+            } finally {
+                _gatewayState.update { it.copy(isMutatingMapping = false) }
+                setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun toggleQrProxyMappingEnabled(mappingId: String, enabled: Boolean) {
+        val cfg = _gatewayState.value.qrConfig
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isMutatingMapping = true) }
+            setGlobalBusy(true)
+            try {
+                app.qrProxyApi.setMappingEnabled(cfg, mappingId, enabled).onSuccess {
+                    val statusRes = app.qrProxyApi.fetchStatus(cfg).getOrNull()
+                    if (statusRes != null) {
+                        _gatewayState.update { it.copy(qrServerStatus = statusRes, tunnelError = "") }
+                    }
+                    emitToast(if (enabled) "通道已启用" else "通道已暂停")
+                }.onFailure { ex ->
+                    emitToast("切换失败：${ex.message}")
+                }
+            } finally {
+                _gatewayState.update { it.copy(isMutatingMapping = false) }
+                setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun deleteQrProxyMapping(mappingId: String) {
+        val cfg = _gatewayState.value.qrConfig
+        if (!cfg.isConfigured) return
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isMutatingMapping = true) }
+            setGlobalBusy(true)
+            try {
+                app.qrProxyApi.deleteMapping(cfg, mappingId).onSuccess {
+                    val statusRes = app.qrProxyApi.fetchStatus(cfg).getOrNull()
+                    if (statusRes != null) {
+                        _gatewayState.update { it.copy(qrServerStatus = statusRes, tunnelError = "") }
+                    } else {
+                        _gatewayState.update { cur ->
+                            val prev = cur.qrServerStatus ?: return@update cur
+                            val nextList = prev.mappings.filterNot { it.mappingId == mappingId }
+                            cur.copy(qrServerStatus = prev.copy(mappings = nextList, mappingCount = nextList.size))
+                        }
+                    }
+                    emitToast("通道已删除")
+                }.onFailure { ex ->
+                    emitToast("删除失败：${ex.message}")
+                }
+            } finally {
+                _gatewayState.update { it.copy(isMutatingMapping = false) }
+                setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun shareQrProxyMappingP2p(mapping: QrProxyMapping, revokeExisting: Boolean = false) {
+        val gw = _gatewayState.value
+        val cfg = gw.qrConfig
+        if (!cfg.isConfigured) return
+        if (!mapping.allowsP2p) {
+            emitToast("该通道为纯公网模式，未启用 P2P 访问")
+            return
+        }
+        viewModelScope.launch {
+            _gatewayState.update { it.copy(isMutatingMapping = true) }
+            setGlobalBusy(true)
+            try {
+                val endpoint = QrProxyCrypto.resolveEffectiveTunnelEndpoint(cfg, gw.qrServerStatus)
+                app.qrProxyApi.issueP2pToken(
+                    config = cfg,
+                    mapping = mapping,
+                    resolvedServerAddr = endpoint.serverAddr,
+                    revokeExisting = revokeExisting
+                ).onSuccess { issued ->
+                    _gatewayState.update { it.copy(lastIssuedP2p = issued, tunnelError = "") }
+                    copyText("P2P 分享串", issued.shareUri)
+                }.onFailure { ex ->
+                    emitToast("签发 P2P 分享串失败：${ex.message}")
+                }
+            } finally {
+                _gatewayState.update { it.copy(isMutatingMapping = false) }
+                setGlobalBusy(false)
+            }
+        }
+    }
+
+    fun dismissIssuedP2p() {
+        _gatewayState.update { it.copy(lastIssuedP2p = null) }
     }
 
     // ---- Cloudflare OTA App Updates ----
@@ -1622,6 +1879,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             ?: list.firstOrNull()?.serial
             ?: ""
         _homeState.update { it.copy(devices = list) }
+        _gatewayState.update { it.copy(devices = list) }
         syncSelectedDeviceHeaders(sel)
     }
 

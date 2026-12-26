@@ -228,7 +228,16 @@ fun AdbBridgeRoot(
                                             onRotateToken = viewModel::rotateBearerToken,
                                             onCopyEnv = viewModel::copySkillEnvSnippet,
                                             onCopy = viewModel::copyText,
-                                            onClearAudit = viewModel::clearAuditLogs
+                                            onClearAudit = viewModel::clearAuditLogs,
+                                            onSaveQrConfig = viewModel::saveQrProxyConfig,
+                                            onRefreshTunnel = { viewModel.refreshQrProxyStatus(silent = false) },
+                                            onToggleTunnel = viewModel::toggleQrProxyTunnel,
+                                            onCreateMapping = viewModel::createQrProxyMapping,
+                                            onToggleMappingEnabled = viewModel::toggleQrProxyMappingEnabled,
+                                            onDeleteMapping = viewModel::deleteQrProxyMapping,
+                                            onShareMappingP2p = viewModel::shareQrProxyMappingP2p,
+                                            onDismissIssuedP2p = viewModel::dismissIssuedP2p,
+                                            onToggleLocalWireless = viewModel::toggleLocalWirelessAdb
                                         )
                                     }
                             }

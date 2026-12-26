@@ -32,6 +32,13 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class dev.adbbridge.app.data.update.**$$serializer { *; }
+-keepclassmembers class dev.adbbridge.app.data.tunnel.** {
+    *** Companion;
+}
+-keepclasseswithmembers class dev.adbbridge.app.data.tunnel.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class dev.adbbridge.app.data.tunnel.**$$serializer { *; }
 
 # Keep libsu Shell implementation entrypoints
 -keep class com.topjohnwu.superuser.internal.MainShell { *; }

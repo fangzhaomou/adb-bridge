@@ -443,13 +443,20 @@ fun DevicesScreen(
                     }
                     NativeToolbarCircle(icon = themeIcon, contentDescription = "外观", onClick = onCycleTheme)
                     NativeToolbarCircle(icon = Icons.Outlined.Refresh, contentDescription = "刷新", onClick = onRefresh, enabled = !state.isBusy)
+                    val anyGatewayActive = state.gatewayRunning || state.tunnelRunning
+                    val gatewayLabel = when {
+                        state.gatewayRunning && state.tunnelRunning -> "网关+穿透"
+                        state.tunnelRunning -> if (state.tunnelConnected) "穿透在线" else "穿透中"
+                        state.gatewayRunning -> "网关运行"
+                        else -> "网关"
+                    }
                     NativeToolbarCapsule(
-                        label = if (state.gatewayRunning) "网关运行" else "AI 网关",
-                        leadingIcon = if (state.gatewayRunning) null else Icons.Outlined.Hub,
-                        leadingAmberDot = state.gatewayRunning,
-                        pulsingDot = state.gatewayRunning,
-                        iconTint = if (state.gatewayRunning) c.tint else c.ink2,
-                        highlighted = state.gatewayRunning,
+                        label = gatewayLabel,
+                        leadingIcon = if (anyGatewayActive) null else Icons.Outlined.Hub,
+                        leadingAmberDot = anyGatewayActive,
+                        pulsingDot = anyGatewayActive,
+                        iconTint = if (anyGatewayActive) c.tint else c.ink2,
+                        highlighted = anyGatewayActive,
                         onClick = onOpenGateway
                     )
                 }

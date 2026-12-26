@@ -2,6 +2,7 @@ package dev.adbbridge.app.data.prefs
 
 import android.content.Context
 import dev.adbbridge.app.data.model.GatewayConfig
+import dev.adbbridge.app.data.model.QrProxyConfig
 import dev.adbbridge.app.data.model.QuickShellCommand
 import dev.adbbridge.app.data.model.SavedWirelessDevice
 import kotlinx.serialization.encodeToString
@@ -30,6 +31,7 @@ class BridgeConfigStore(context: Context) {
     @Volatile private var cachedShellHistory: List<String>? = null
     @Volatile private var cachedQuickCommands: List<QuickShellCommand>? = null
     @Volatile private var cachedThemeName: String? = null
+    @Volatile private var cachedQrProxyConfig: QrProxyConfig? = null
 
     fun load(): GatewayConfig {
         cachedConfig?.let { return it }
@@ -313,8 +315,63 @@ class BridgeConfigStore(context: Context) {
         prefs.edit().putInt(KEY_IGNORED_UPDATE_CODE, versionCode).apply()
     }
 
+    // ---- qr-proxy Tunnel Configuration ----
+
+    fun loadQrProxyConfig(): QrProxyConfig {
+        cachedQrProxyConfig?.let { return it }
+        synchronized(this) {
+            cachedQrProxyConfig?.let { return it }
+            val raw = prefs.getString(KEY_QR_PROXY_CONFIG, null).orEmpty()
+            val decoded = if (raw.isBlank()) {
+                QrProxyConfig()
+            } else {
+                runCatching { json.decodeFromString<QrProxyConfig>(raw) }
+                    .getOrDefault(QrProxyConfig())
+            }
+            val ensured = if (decoded.clientId.isBlank()) {
+                val generated = decoded.copy(
+                    apiBaseUrl = decoded.apiBaseUrl.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL },
+                    clientId = "adb-bridge-${generateShortHex(4)}"
+                )
+                prefs.edit().putString(KEY_QR_PROXY_CONFIG, json.encodeToString(generated)).apply()
+                generated
+            } else {
+                decoded.copy(apiBaseUrl = decoded.apiBaseUrl.ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL })
+            }
+            cachedQrProxyConfig = ensured
+            return ensured
+        }
+    }
+
+    @Synchronized
+    fun saveQrProxyConfig(config: QrProxyConfig): QrProxyConfig {
+        val current = loadQrProxyConfig()
+        val normalizedTransport = config.transport.trim().lowercase().let {
+            if (it in setOf("auto", "quic", "tls", "ws")) it else "auto"
+        }
+        val clean = config.copy(
+            apiBaseUrl = config.apiBaseUrl.trim().trimEnd('/').ifBlank { QrProxyConfig.DEFAULT_API_BASE_URL },
+            tunnelServerAddr = config.tunnelServerAddr.trim(),
+            wsUrl = config.wsUrl.trim(),
+            licenseKey = config.licenseKey.trim(),
+            licenseSecret = config.licenseSecret.trim(),
+            clientId = config.clientId.trim().ifBlank { current.clientId.ifBlank { "adb-bridge-${generateShortHex(4)}" } },
+            transport = normalizedTransport,
+            certFingerprint = config.certFingerprint.trim()
+        )
+        cachedQrProxyConfig = clean
+        prefs.edit().putString(KEY_QR_PROXY_CONFIG, json.encodeToString(clean)).apply()
+        return clean
+    }
+
     private fun generateTokenHex(): String {
         val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun generateShortHex(byteLen: Int): String {
+        val bytes = ByteArray(byteLen)
         random.nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
     }
@@ -332,5 +389,6 @@ class BridgeConfigStore(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_ADB_VERSION = "cached_adb_version"
         private const val KEY_IGNORED_UPDATE_CODE = "ignored_update_version_code"
+        private const val KEY_QR_PROXY_CONFIG = "qr_proxy_config_json"
     }
 }

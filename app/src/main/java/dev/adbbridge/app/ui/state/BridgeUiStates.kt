@@ -14,6 +14,10 @@ import dev.adbbridge.app.data.model.LocalWirelessAdbStatus
 import dev.adbbridge.app.data.model.MdnsServiceInfo
 import dev.adbbridge.app.data.model.PairAndProbeResult
 import dev.adbbridge.app.data.model.PerfStats
+import dev.adbbridge.app.data.model.QrProxyConfig
+import dev.adbbridge.app.data.model.QrProxyIssuedP2pToken
+import dev.adbbridge.app.data.model.QrProxyServerStatus
+import dev.adbbridge.app.data.model.QrProxyTunnelRuntime
 import dev.adbbridge.app.data.model.QuickShellCommand
 import dev.adbbridge.app.data.model.RemoteFileEntry
 import dev.adbbridge.app.data.model.SavedWirelessDevice
@@ -56,6 +60,8 @@ data class HomeUiState(
     val perf: PerfStats = PerfStats(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val gatewayRunning: Boolean = false,
+    val tunnelRunning: Boolean = false,
+    val tunnelConnected: Boolean = false,
     val devices: List<AdbDeviceInfo> = emptyList(),
     val savedDevices: List<SavedWirelessDevice> = emptyList(),
     val mdnsServices: List<MdnsServiceInfo> = emptyList(),
@@ -131,7 +137,7 @@ data class FilesUiState(
     val previewFileContent: String? = null
 )
 
-/** Scoped AI Gateway state. */
+/** Scoped Gateway (Local HTTP Gateway + qr-proxy Reverse Tunnel) state. */
 @Immutable
 data class GatewayUiState(
     val config: GatewayConfig = GatewayConfig(),
@@ -139,7 +145,16 @@ data class GatewayUiState(
     val lanIp: String = "",
     val adbVersion: String = "5038 TCP",
     val perf: PerfStats = PerfStats(),
-    val auditLogs: List<ApiAuditEntry> = emptyList()
+    val auditLogs: List<ApiAuditEntry> = emptyList(),
+    val devices: List<AdbDeviceInfo> = emptyList(),
+    val localWirelessAdb: LocalWirelessAdbStatus = LocalWirelessAdbStatus(),
+    val qrConfig: QrProxyConfig = QrProxyConfig(),
+    val qrRuntime: QrProxyTunnelRuntime = QrProxyTunnelRuntime(),
+    val qrServerStatus: QrProxyServerStatus? = null,
+    val isRefreshingTunnel: Boolean = false,
+    val isMutatingMapping: Boolean = false,
+    val tunnelError: String = "",
+    val lastIssuedP2p: QrProxyIssuedP2pToken? = null
 )
 
 /** Isolated OTA Update dialog/download state — zero recomposition impact on active workspace screens. */

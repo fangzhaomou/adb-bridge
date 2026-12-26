@@ -374,3 +374,158 @@ data class GatewayRuntimeStatus(
     val startedAtMillis: Long = 0L,
     val lastError: String = ""
 )
+
+// ---- qr-proxy 内网穿透数据模型 ----
+
+@Immutable
+@Serializable
+data class QrProxyConfig(
+    val apiBaseUrl: String = DEFAULT_API_BASE_URL,
+    val tunnelServerAddr: String = "",
+    val wsUrl: String = "",
+    val licenseKey: String = "",
+    val licenseSecret: String = "",
+    val clientId: String = "",
+    val transport: String = "auto", // "auto" | "quic" | "tls" | "ws"
+    val certFingerprint: String = ""
+) {
+    val isConfigured: Boolean
+        get() = apiBaseUrl.trim().isNotEmpty() &&
+            licenseKey.trim().isNotEmpty() &&
+            licenseSecret.trim().isNotEmpty()
+
+    companion object {
+        const val DEFAULT_API_BASE_URL = "https://proxy.net.qianyingkj.com"
+        const val DEFAULT_TUNNEL_PORT = 7071
+        const val DEFAULT_WS_PATH = "/_tunnel"
+    }
+}
+
+@Immutable
+@Serializable
+data class QrProxyMapping(
+    val mappingId: String,
+    val mappingType: String = "PORT", // "PORT" | "DOMAIN"
+    val protocol: String = "TCP", // "TCP" | "UDP" | "HTTP" | "WS" | "HTTP_WS"
+    val serverPort: Int? = null,
+    val domainId: String? = null,
+    val subdomain: String? = null,
+    val domain: String? = null,
+    val accessUrl: String? = null,
+    val clientHost: String = "127.0.0.1",
+    val clientPort: Int = 5555,
+    val enabled: Boolean = true,
+    val active: Boolean = false,
+    val p2pEnabled: Boolean = false,
+    val accessMode: String = "PUBLIC", // "PUBLIC" | "PUBLIC_AND_P2P" | "P2P_ONLY"
+    val description: String? = null
+) {
+    val isP2pOnly: Boolean
+        get() = accessMode.equals("P2P_ONLY", ignoreCase = true)
+
+    val allowsP2p: Boolean
+        get() = p2pEnabled || !accessMode.equals("PUBLIC", ignoreCase = true)
+
+    val isDomainMapping: Boolean
+        get() = mappingType.equals("DOMAIN", ignoreCase = true)
+
+    val localEndpoint: String
+        get() = "$clientHost:$clientPort"
+
+    val displayTitle: String
+        get() = description?.trim()?.ifBlank { null } ?: localEndpoint
+
+    val accessModeLabel: String
+        get() = when (accessMode.uppercase(Locale.US)) {
+            "P2P_ONLY" -> "仅 P2P"
+            "PUBLIC_AND_P2P" -> "公网+P2P"
+            else -> "公网直连"
+        }
+
+    fun resolvePublicHostPort(fallbackHost: String): String {
+        val rawAccess = accessUrl?.trim().orEmpty()
+        if (!isDomainMapping && rawAccess.isNotEmpty()) {
+            return rawAccess.removePrefix("tcp://").removePrefix("udp://")
+        }
+        val port = serverPort
+        if (!isDomainMapping && port != null && port > 0 && fallbackHost.isNotBlank()) {
+            return "$fallbackHost:$port"
+        }
+        return ""
+    }
+
+    fun resolvePublicEntryDisplay(fallbackHost: String): String {
+        if (isP2pOnly) return "仅 P2P 私有访问（需分享串）"
+        val rawAccess = accessUrl?.trim().orEmpty()
+        if (rawAccess.isNotEmpty()) return rawAccess
+        val dom = domain?.trim().orEmpty()
+        if (dom.isNotEmpty()) return "https://$dom"
+        val hostPort = resolvePublicHostPort(fallbackHost)
+        if (hostPort.isNotEmpty()) return hostPort
+        return serverPort?.let { ":$it" } ?: "待分配入口"
+    }
+
+    fun buildConnectCommand(fallbackHost: String): Pair<String, String>? {
+        if (isP2pOnly) return null
+        if (isDomainMapping || protocol.uppercase(Locale.US) in setOf("HTTP", "WS", "HTTP_WS")) {
+            val url = resolvePublicEntryDisplay(fallbackHost)
+            return if (url.startsWith("http")) "网关公网地址" to url else null
+        }
+        val hostPort = resolvePublicHostPort(fallbackHost)
+        if (hostPort.isBlank()) return null
+        return when (clientPort) {
+            5038 -> "ADB Server 远控命令" to "ADB_SERVER_SOCKET=tcp:$hostPort adb devices"
+            else -> "ADB 连接命令" to "adb connect $hostPort"
+        }
+    }
+}
+
+@Immutable
+@Serializable
+data class QrProxyServerStatus(
+    val licenseId: String = "",
+    val licenseKey: String = "",
+    val licenseName: String? = null,
+    val licenseEnabled: Boolean = true,
+    val online: Boolean = false,
+    val mappingCount: Int = 0,
+    val activeMappingCount: Int = 0,
+    val tunnelHost: String? = null,
+    val tunnelPort: Int? = null,
+    val v2TlsFingerprint: String? = null,
+    val v2WsPath: String? = null,
+    val mappings: List<QrProxyMapping> = emptyList()
+)
+
+@Immutable
+data class QrProxyTunnelRuntime(
+    val running: Boolean = false,
+    val connected: Boolean = false,
+    val reconnecting: Boolean = false,
+    val transport: String = "",
+    val serverAddr: String = "",
+    val clientId: String = "",
+    val startedAtMillis: Long = 0L,
+    val lastError: String = "",
+    val recentLogs: List<String> = emptyList()
+) {
+    val statusLabel: String
+        get() = when {
+            running && connected -> {
+                val proto = transport.uppercase(Locale.US).ifBlank { "V2" }
+                "已在线 · $proto"
+            }
+            running && reconnecting -> "重连中"
+            running -> "建连中"
+            else -> "未启动"
+        }
+}
+
+@Immutable
+@Serializable
+data class QrProxyIssuedP2pToken(
+    val mappingId: String,
+    val accessToken: String,
+    val expiresAtMs: Long,
+    val shareUri: String = ""
+)
